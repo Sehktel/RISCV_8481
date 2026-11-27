@@ -70,14 +70,15 @@ void mmu_enable(void) {
  * лимит процессов честный и явный. */
 #define PT_POOL_PAGES 17
 
-__attribute__((section(".pgtables"), aligned(4096)))
-static uint64_t pt_pool[PT_POOL_PAGES][512];
+__attribute__((section(".pgtables"), aligned(4096))) static uint64_t pt_pool[PT_POOL_PAGES][512];
 static int pt_pool_used = 0;
 
 static uint64_t* pt_alloc(void) {
     if (pt_pool_used >= PT_POOL_PAGES) return NULL;
     uint64_t* t = pt_pool[pt_pool_used++];
-    for (int i = 0; i < 512; i++) { t[i] = 0; }
+    for (int i = 0; i < 512; i++) {
+        t[i] = 0;
+    }
     return t;
 }
 
@@ -114,8 +115,7 @@ bool mmu_map_page(uint64_t* root, uintptr_t va, uintptr_t pa, uint64_t flags) {
     }
 
     /* Уровень 3: лист 4 КиБ. A ставим сразу — SADT железо не выставит. */
-    l3[(va >> 12) & 0x1FF] =
-        ((((uintptr_t)pa >> 12) & 0x3FFFFFFFFFFFFULL) << 10) | flags | PTE_A;
+    l3[(va >> 12) & 0x1FF] = ((((uintptr_t)pa >> 12) & 0x3FFFFFFFFFFFFULL) << 10) | flags | PTE_A;
     return true;
 }
 
@@ -130,4 +130,10 @@ void mmu_switch(uint64_t satp) {
                      :
                      : "r"(satp)
                      : "memory");
+}
+
+uint64_t mmu_kernel_satp(void) {
+    /* Глобальный корень: identity с битом U — им пользуются демо
+     * usermode/pmptest (их код и стек живут по PA), им же возвращаемся в Shell. */
+    return mmu_satp_of(l1_root);
 }

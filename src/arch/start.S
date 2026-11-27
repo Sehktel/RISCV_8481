@@ -155,6 +155,10 @@ enter_user_mode:
     ori t0, t0, (1 << 7)
     csrw mstatus, t0
 
+    # Подмена контекста памяти задачи: satp = a2, сброс TLB до первого fetch
+    csrw satp, a2
+    sfence.vma zero, zero
+
     # Записываем адрес точки входа U-mode в mepc и переключаем sp на стек пользователя
     csrw mepc, a0
     mv sp, a1

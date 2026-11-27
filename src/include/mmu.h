@@ -37,4 +37,8 @@ uint64_t mmu_satp_of(uint64_t* root);
 /** @brief Переключает контекст памяти: запись satp + полный сброс TLB. */
 void mmu_switch(uint64_t satp);
 
+/** @brief satp глобального ядра (identity-корень l1_root): куда возвращаться
+ *  после завершения процессов и что использовать демо без своих таблиц. */
+uint64_t mmu_kernel_satp(void);
+
 #endif /* MMU_H */

@@ -13,7 +13,9 @@
 void trap_vector(void);
 
 /** Опускает CPU в U-mode: entry в mepc, режим возврата через mstatus.MPP. */
-void enter_user_mode(uintptr_t entry, uintptr_t user_sp);
+/** Сигнатура enter_user_mode становится трёхаргументной */
+void enter_user_mode(uintptr_t entry, uintptr_t user_sp, uint64_t satp);
+// void enter_user_mode(uintptr_t entry, uintptr_t user_sp);
 
 /** Точка возврата из U-mode в Shell (вызывается по mepc из kill_current_task
  *  / sched_return_to_shell): восстанавливает callee-saved фрейм enter_user_mode. */

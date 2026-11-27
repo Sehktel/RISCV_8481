@@ -3,6 +3,7 @@
 #include "csr.h"
 #include "heap.h" /* kmalloc, kfree */
 #include "kernel_layout.h"
+#include "mmu.h"
 #include "pmp.h"
 #include "timer.h" /* см. пункт 3 */
 #include "trap.h"
@@ -84,6 +85,7 @@ typedef struct {
 typedef struct {
     int id;
     task_state_t state;
+    uint64_t satp; // Контекст памяти задачи (Sv39), подменяется при переключении
     uint64_t mepc;   // Сохранённый счётчик команд потока
     uint8_t* kstack; // Выделенный в куче стек ядра (на вершине лежит trap_frame_t)
     uint8_t* ustack; // Выделенный в куче стек пользователя
@@ -119,6 +121,9 @@ static void kill_current_task(trap_frame_t* frame) {
     frame->sp = shell_return_sp; /* НЕ frame + sizeof(trap_frame_t) */
     // frame->sp = (uintptr_t)frame + sizeof(trap_frame_t);
     write_csr(mepc, (uint64_t)exit_user_mode_return);
+    mmu_switch(mmu_kernel_satp()); /* Гигиена: Shell всегда возвращается в
+                                      глобальное пространство, а не в таблицы
+                                      последнего убитого процесса */
     csr_set_return_mode(1);
 }
 /**
@@ -140,7 +145,9 @@ trap_frame_t* schedule_next(trap_frame_t* current_frame) {
         tasks[next_idx].state = TASK_RUNNING;
 
         write_csr(mepc, tasks[next_idx].mepc);
-        csr_set_return_mode(0); /* mret ведёт в U-задачу — назначено явно */
+        csr_set_return_mode(0);           /* mret ведёт в U-задачу — назначено явно */
+        mmu_switch(tasks[next_idx].satp); /* satp + sfence.vma: контекст памяти
+                                             новой задачи активен до mret */
         return tasks[next_idx].frame;
     }
 
@@ -353,7 +360,7 @@ void run_scheduler_demo(void) {
             SCHED_QUANTUM_MS);
     timer_enable(true);
 
-    enter_user_mode(tasks[0].mepc, tasks[0].frame->sp);
+    enter_user_mode(tasks[0].mepc, tasks[0].frame->sp, tasks[0].satp);
 
     kprintf("[SCHED] Демонстрация планировщика завершена. Освобождаем память задач...\n");
     tasks_cleanup();
@@ -386,6 +393,8 @@ bool task_create(int slot, void (*entry)(void)) {
     tasks[slot].kstack = kstack;
     tasks[slot].ustack = ustack;
     tasks[slot].frame = frame;
+    tasks[slot].satp = mmu_kernel_satp(); /* Пока — общий корень; в коммите 3
+                                             здесь будет своё пространство из пула */
     return true;
 }
 
@@ -406,7 +415,10 @@ static trap_frame_t* sched_return_to_shell(trap_frame_t* frame) {
     frame->sp = shell_return_sp;
     //    write_csr(mepc, (uint64_t)exit_user_mode_return);
     write_csr(mepc, (uint64_t)(uintptr_t)exit_user_mode_return);
-    csr_set_return_mode(1); /* MPP=M: mret ведёт в M-mode Shell */
+    mmu_switch(mmu_kernel_satp()); /* Гигиена: Shell всегда возвращается в
+                                      глобальное пространство, а не в таблицы
+                                      последнего убитого процесса */
+    csr_set_return_mode(1);        /* MPP=M: mret ведёт в M-mode Shell */
     return frame;
 }
 
@@ -447,7 +459,7 @@ void run_user_mode_demo(void) {
     kprintf("[KERNEL] Опускаем процессор в U-mode (entry=0x%lx, user_sp=0x%lx)...\n", (uintptr_t)user_task, user_sp);
     pmp_configure_user((uintptr_t)user_stack, user_sp);
 
-    enter_user_mode((uintptr_t)user_task, user_sp);
+    enter_user_mode((uintptr_t)user_task, user_sp, mmu_kernel_satp());
 
     pmp_set_default_user_profile(); /* демо оставляет систему как нашла */
     kprintf("[KERNEL] Управление успешно возвращено в M-mode Shell!\n");
@@ -490,7 +502,7 @@ void run_pmp_violation_demo(void) {
     pmp_configure_user((uintptr_t)user_stack, user_sp); /* строгий профиль */
 
     kprintf("[KERNEL] Запускаем задачу-нарушитель U-mode со строгим PMP...\n");
-    enter_user_mode((uintptr_t)rogue_uart_task, user_sp);
+    enter_user_mode((uintptr_t)rogue_uart_task, user_sp, mmu_kernel_satp());
 
     /* Сюда попадаем двумя путями: rogue штатно вернулся через SYS_EXIT
      * либо был убит по PMP-фолту — оба идут через shell_return_sp. */
