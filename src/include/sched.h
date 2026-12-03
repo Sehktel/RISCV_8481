@@ -5,7 +5,8 @@
 #include "types.h"
 // #include "timer.h"
 
-bool task_create(int slot, void (*entry)(void));
+// bool task_create(int slot, void (*entry)(void));
+bool task_create(int slot);
 
 void run_scheduler_demo(void);
 

@@ -3,6 +3,13 @@
 
 #include "types.h"
 
+/* Флаги PTE для mmu_map_page (значения — спецификация Sv39). */
+#define MMU_PTE_R (1ULL << 1)
+#define MMU_PTE_W (1ULL << 2)
+#define MMU_PTE_X (1ULL << 3)
+#define MMU_PTE_U (1ULL << 4)
+#define MMU_PTE_D (1ULL << 7)
+
 /**
  * @brief Инициализирует таблицы страниц Sv39 (этап 1: identity-мегапейдж).
  * Создаёт L1[2] = 0x80000000..0xBFFFFFFF (1 ГиБ, R|W|X|U|A|D).

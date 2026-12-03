@@ -13,6 +13,12 @@
 // Состояния потока и дескриптор задачи (Task Control Block)
 #define MAX_TASKS 4
 
+#define SYS_PRINT_NUM 3ULL
+
+/* Образ U-программы: PA начала/конца секции .user_prog (identity-компиляция) */
+extern const uint8_t user_prog_start[];
+extern const uint8_t user_prog_end[];
+
 /* ULL -- суффик unsigned long long -- гарантированное 64 битное число */
 
 // Константы битов прерываний и привилегий RISC-V
@@ -90,6 +96,8 @@ typedef struct {
     uint8_t* kstack; // Выделенный в куче стек ядра (на вершине лежит trap_frame_t)
     uint8_t* ustack; // Выделенный в куче стек пользователя
     trap_frame_t* frame; // Указатель на контекст 32 регистров в kstack
+    uint8_t* ustack_raw; // не выровненный указатель kmalloc (для kfree)
+    uint8_t* ucode_raw;  // сырой блок копии кода (для kfree)
 } task_t;
 
 static task_t tasks[MAX_TASKS];
@@ -104,6 +112,8 @@ static trap_frame_t* sched_return_to_shell(trap_frame_t* frame);
 static void user_task(void);
 
 static void rogue_uart_task(void);
+
+static uint8_t* kmalloc_page(size_t size, uint8_t** raw_out);
 
 void sched_set_shell_return_sp(uint64_t sp) {
     shell_return_sp = sp;
@@ -292,31 +302,31 @@ uint64_t sys_call(uint64_t sys_num, uint64_t arg0, uint64_t arg1) {
     return a0;
 }
 
-/**
- * @brief Поток А (U-mode): выполняет вычисления без добровольной уступки CPU.
- */
-static void worker_task_a(void) {
-    uint64_t iter = 0;
-    for (;;) {
-        if ((iter % 2000000ULL) == 0) {
-            sys_call(SYS_PRINT, (uint64_t) "  [TASK A | U-mode] Выполняю вычисления...\n", 0);
-        }
-        iter++;
-    }
-}
+// /**
+//  * @brief Поток А (U-mode): выполняет вычисления без добровольной уступки CPU.
+//  */
+// static void worker_task_a(void) {
+//     uint64_t iter = 0;
+//     for (;;) {
+//         if ((iter % 2000000ULL) == 0) {
+//             sys_call(SYS_PRINT, (uint64_t) "  [TASK A | U-mode] Выполняю вычисления...\n", 0);
+//         }
+//         iter++;
+//     }
+// }
 
-/**
- * @brief Поток Б (U-mode): конкурирует за процессорное время с Потоком А.
- */
-static void worker_task_b(void) {
-    uint64_t iter = 0;
-    for (;;) {
-        if ((iter % 2000000ULL) == 0) {
-            sys_call(SYS_PRINT, (uint64_t) "  [TASK B | U-mode] Параллельный поток активен!\n", 0);
-        }
-        iter++;
-    }
-}
+// /**
+//  * @brief Поток Б (U-mode): конкурирует за процессорное время с Потоком А.
+//  */
+// static void worker_task_b(void) {
+//     uint64_t iter = 0;
+//     for (;;) {
+//         if ((iter % 2000000ULL) == 0) {
+//             sys_call(SYS_PRINT, (uint64_t) "  [TASK B | U-mode] Параллельный поток активен!\n", 0);
+//         }
+//         iter++;
+//     }
+// }
 
 static void tasks_cleanup(void) {
     for (int i = 0; i < MAX_TASKS; i++) {
@@ -326,6 +336,11 @@ static void tasks_cleanup(void) {
         tasks[i].ustack = NULL;
         tasks[i].frame = NULL;
         tasks[i].state = TASK_UNUSED;
+
+        kfree(tasks[i].ustack_raw);
+        kfree(tasks[i].ucode_raw);
+        tasks[i].ustack_raw = NULL;
+        tasks[i].ucode_raw = NULL;
         tasks[i].mepc = 0;
     }
 }
@@ -341,11 +356,12 @@ void run_scheduler_demo(void) {
     timer_ticks_count = 0;
     pmp_set_default_user_profile();
 
-    if (!task_create(0, worker_task_a) || !task_create(1, worker_task_b)) {
+    if (!task_create(0) || !task_create(1)) {
         kprintf("[ERROR] Не удалось выделить память под задачи планировщика\n");
         tasks_cleanup();
         return;
     }
+    enter_user_mode(tasks[0].mepc, tasks[0].frame->sp, tasks[0].satp);
 
     current_task_idx = 0;
     tasks[0].state = TASK_RUNNING;
@@ -366,35 +382,73 @@ void run_scheduler_demo(void) {
     tasks_cleanup();
 }
 
-/**
- * @brief Инициализирует слот задачи в планировщике и формирует начальный trap_frame_t.
- */
-bool task_create(int slot, void (*entry)(void)) {
-    const size_t stack_size = 4096;
-    uint8_t* kstack = (uint8_t*)kmalloc(stack_size);
-    uint8_t* ustack = (uint8_t*)kmalloc(stack_size);
-    if (kstack == NULL || ustack == NULL) {
+bool task_create(int slot) {
+    const size_t STACK_SIZE = 4096;
+    const uintptr_t USTACK_VA = 0x4000000000UL; /* регион этапа 2: L1[256] */
+
+    uint8_t* kstack = kmalloc(STACK_SIZE); /* стек ядра: PA, M-mode — мапа не нужна */
+    if (kstack == NULL) return false;
+
+    /* Копия программы и ustack: выровненные страницы из кучи (PA) */
+    uint8_t* code_raw = NULL;
+    uint8_t* ustack_raw = NULL;
+    size_t prog_len = (size_t)(user_prog_end - user_prog_start);
+    uint8_t* code = kmalloc_page(prog_len, &code_raw);
+    uint8_t* ustack = kmalloc_page(STACK_SIZE, &ustack_raw);
+    if (code == NULL || ustack == NULL) {
         kfree(kstack);
-        kfree(ustack);
+        kfree(code_raw);
+        kfree(ustack_raw);
         return false;
     }
 
-    /*  Размещаем начальный 256-байтный контекст на вершине стека ядра задачи */
-    trap_frame_t* frame = (trap_frame_t*)(kstack + stack_size - sizeof(trap_frame_t));
-    uint8_t* raw = (uint8_t*)frame;
-    for (size_t i = 0; i < sizeof(trap_frame_t); i++) {
-        raw[i] = 0;
+    /* Адресное пространство процесса из пула таблиц */
+    uint64_t* root = mmu_create_aspace();
+    if (root == NULL) {
+        kfree(kstack);
+        kfree(code_raw);
+        kfree(ustack_raw);
+        return false;
     }
-    frame->sp = (uintptr_t)(ustack + stack_size);
+
+    /* Копируем программу в приватную страницу: каждый процесс получит
+     * свою физику — это и есть демонстрация «общий VA, разные PA». */
+    const uint8_t* src = user_prog_start;
+    for (size_t i = 0; i < prog_len; i++)
+        code[i] = src[i];
+
+    bool  ok = mmu_map_page(root, 0x1000UL,  (uintptr_t)code,   MMU_PTE_R | MMU_PTE_X | MMU_PTE_U | MMU_PTE_D);
+    ok = ok && mmu_map_page(root, USTACK_VA, (uintptr_t)ustack, MMU_PTE_R | MMU_PTE_W | MMU_PTE_U | MMU_PTE_D);
+    if (!ok) {
+        kfree(kstack);
+        kfree(code_raw);
+        kfree(ustack_raw);
+        return false; /* пул не откатываем: bump-аллокатор, лимит честный */
+    }
+
+    /* Начальный trap_frame_t на вершине kstack */
+    trap_frame_t* frame = (trap_frame_t*)(kstack + STACK_SIZE - sizeof(trap_frame_t));
+    uint8_t* raw = (uint8_t*)frame;
+    for (size_t i = 0; i < sizeof(trap_frame_t); i++)
+        raw[i] = 0;
+
+    /* id процесса — на вершину ustack: единственный способ передать данные
+     * процессу, ведь память у процессов раздельная (a0 затирается ABI ecall) */
+    // *(uint64_t*)(ustack + STACK_SIZE - 8) = (uint64_t)(slot + 1); // ругается clang-tidy тк
+    // (uint64_t)(slot + 1) — расширение от int к uint64_t стоит после сложения, поэтому замечание честное: в (slot + 1)
+    // сложение идёт в int
+    *(uint64_t*)(ustack + STACK_SIZE - 8) = (uint64_t)tasks[slot].id;
+    frame->sp = USTACK_VA + STACK_SIZE - 8;
 
     tasks[slot].id = slot + 1;
     tasks[slot].state = TASK_READY;
-    tasks[slot].mepc = (uintptr_t)entry;
+    tasks[slot].mepc = 0x1000UL; /* общий VA — все процессы стартуют здесь */
+    tasks[slot].satp = mmu_satp_of(root);
     tasks[slot].kstack = kstack;
-    tasks[slot].ustack = ustack;
+    tasks[slot].ustack = ustack; /* VA-публикация больше не нужна, но поле живёт */
+    tasks[slot].ustack_raw = ustack_raw;
+    tasks[slot].ucode_raw = code_raw;
     tasks[slot].frame = frame;
-    tasks[slot].satp = mmu_kernel_satp(); /* Пока — общий корень; в коммите 3
-                                             здесь будет своё пространство из пула */
     return true;
 }
 
@@ -513,4 +567,13 @@ void run_pmp_violation_demo(void) {
     pmp_set_default_user_profile();
 
     kfree(user_stack);
+}
+
+/* Выделяет size байт и возвращает адрес, выровненный на страницу 4 КиБ.
+ * Исходный указатель kmalloc сохраняется в *raw_out для последующего kfree. */
+uint8_t* kmalloc_page(size_t size, uint8_t** raw_out) {
+    uint8_t* raw = kmalloc(size + 4096);
+    if (raw == NULL) return NULL;
+    *raw_out = raw;
+    return (uint8_t*)(((uintptr_t)raw + 4095) & ~4095UL);
 }
