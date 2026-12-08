@@ -111,7 +111,7 @@ void execute_command(const char* cmd) {
         //         (uintptr_t)ustack);
         run_pmp_violation_demo();
 
-    } else if (kstrcmp(cmd, "multitask") == 0) {
+    } else if (kstrcmp(cmd, "multitask") == 0 || kstrcmp(cmd, "mt") == 0) {
         run_scheduler_demo();
     } else if (kstrlen(cmd) > 0) {
         kprintf("Ошибка: неизвестная команда '%s'. Введите 'help'\n", cmd);

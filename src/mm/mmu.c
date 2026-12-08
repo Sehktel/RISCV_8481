@@ -18,6 +18,12 @@
 #define SATP_MODE_SV39 (8ULL << 60)
 #define SATP_PPN_SHIFT 12
 
+
+/* Sv39: PA = PPN << 12, PPN занимает биты PTE 63:10.
+ * PTE_PPN_SHIFT (10) — позиция поля PPN в PTE, а не величина сдвига PA! */
+#define MAKE_PTE(pa, fl)  ((((uint64_t)(pa) >> 12) << 10) | (fl))
+#define PTE_TO_PA(pte)    ((((uint64_t)(pte) >> 10) << 12))
+
 /* ── Таблицы: статические в BSS, выравнивание — страница ──────────────────
  * Не из кучи: таблицы живут вечно, а куча отравлена (инвариант 0xA5) и
  * на этапе 2 ещё и станет видимым пользователю PMP-регионом — копаться в
@@ -45,7 +51,8 @@ void mmu_init(void) {
 
     /* L1[256]: VA 0x4000000000 — каталог L2 под пользовательский регион этапа 2.
      * Пока каталог пуст: вся пользовательская память создаётся постранично. */
-    l1_root[256] = ((((uint64_t)(uintptr_t)l2_user) >> 12) << PTE_PPN_SHIFT) | PTE_V;
+    //l1_root[256] = ((((uint64_t)(uintptr_t)l2_user) >> 12) << PTE_PPN_SHIFT) | PTE_V;
+    l1_root[256] = MAKE_PTE((uintptr_t)l2_user, PTE_V);
 
     kprintf("[MMU] Sv39 инициализирован: L1@0x%x, L2@0x%x, identity 1GiB @0x80000000\n", (uintptr_t)l1_root,
             (uintptr_t)l2_user);
@@ -93,29 +100,56 @@ uint64_t* mmu_create_aspace(void) {
     return root;
 }
 
+
+// bool mmu_map_page(uint64_t* root, uintptr_t va, uintptr_t pa, uint64_t flags) {
+//     /* Уровень 1: каталог L2. Leaf-мегапейдж на этом индексе — конфликт. */
+//     uint64_t e = root[(va >> 30) & 0x1FF];
+//     if ((e & PTE_V) && (e & (PTE_R | PTE_W | PTE_X))) return false;
+//     uint64_t* l2 = (uint64_t*)(((uintptr_t)(e >> 10) << PTE_PPN_SHIFT));
+//     if (!(e & PTE_V)) {
+//         l2 = pt_alloc();
+//         if (l2 == NULL) return false;
+//         root[(va >> 30) & 0x1FF] = ((((uintptr_t)l2) >> PTE_PPN_SHIFT) << 10) | PTE_V;
+//     }
+
+//     /* Уровень 2: каталог L3. */
+//     e = l2[(va >> 21) & 0x1FF];
+//     if ((e & PTE_V) && (e & (PTE_R | PTE_W | PTE_X))) return false;
+//     uint64_t* l3 = (uint64_t*)(((uintptr_t)(e >> 10) << PTE_PPN_SHIFT));
+//     if (!(e & PTE_V)) {
+//         l3 = pt_alloc();
+//         if (l3 == NULL) return false;
+//         l2[(va >> 21) & 0x1FF] = ((((uintptr_t)l3) >> PTE_PPN_SHIFT) << 10) | PTE_V;
+//     }
+
+//     /* Уровень 3: лист 4 КиБ. A ставим сразу — SADT железо не выставит. */
+//     l3[(va >> 12) & 0x1FF] = ((((uintptr_t)pa >> 12) & 0x3FFFFFFFFFFFFULL) << 10) | flags | PTE_A;
+//     return true;
+// }
+
 bool mmu_map_page(uint64_t* root, uintptr_t va, uintptr_t pa, uint64_t flags) {
-    /* Уровень 1: каталог L2. Leaf-мегапейдж на этом индексе — конфликт. */
+    /* Уровень 1: каталог L2. Leaf на этом индексе — конфликт. */
     uint64_t e = root[(va >> 30) & 0x1FF];
     if ((e & PTE_V) && (e & (PTE_R | PTE_W | PTE_X))) return false;
-    uint64_t* l2 = (uint64_t*)(((uintptr_t)(e >> 10) << PTE_PPN_SHIFT));
+    uint64_t* l2 = (uint64_t*)PTE_TO_PA(e);
     if (!(e & PTE_V)) {
         l2 = pt_alloc();
         if (l2 == NULL) return false;
-        root[(va >> 30) & 0x1FF] = ((((uintptr_t)l2) >> PTE_PPN_SHIFT) << 10) | PTE_V;
+        root[(va >> 30) & 0x1FF] = MAKE_PTE((uintptr_t)l2, PTE_V);
     }
 
     /* Уровень 2: каталог L3. */
     e = l2[(va >> 21) & 0x1FF];
     if ((e & PTE_V) && (e & (PTE_R | PTE_W | PTE_X))) return false;
-    uint64_t* l3 = (uint64_t*)(((uintptr_t)(e >> 10) << PTE_PPN_SHIFT));
+    uint64_t* l3 = (uint64_t*)PTE_TO_PA(e);
     if (!(e & PTE_V)) {
         l3 = pt_alloc();
         if (l3 == NULL) return false;
-        l2[(va >> 21) & 0x1FF] = ((((uintptr_t)l3) >> PTE_PPN_SHIFT) << 10) | PTE_V;
+        l2[(va >> 21) & 0x1FF] = MAKE_PTE((uintptr_t)l3, PTE_V);
     }
 
     /* Уровень 3: лист 4 КиБ. A ставим сразу — SADT железо не выставит. */
-    l3[(va >> 12) & 0x1FF] = ((((uintptr_t)pa >> 12) & 0x3FFFFFFFFFFFFULL) << 10) | flags | PTE_A;
+    l3[(va >> 12) & 0x1FF] = MAKE_PTE(pa, flags | PTE_A);
     return true;
 }
 

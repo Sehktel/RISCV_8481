@@ -128,6 +128,13 @@ static void kill_current_task(trap_frame_t* frame) {
     timer_enable(false);
 
     frame->a0 = (uint64_t)-1;
+    if (shell_return_sp == 0) {
+    /* Сценарий «демо не успело инициализироваться» — корректного
+    пути назад нет, честно сообщаем и висим в M-mode */
+        kprintf("[SCHED] shell_return_sp не инициализирован — останов\n");
+        timer_enable(false);
+        for (;;) asm volatile("wfi");
+    }
     frame->sp = shell_return_sp; /* НЕ frame + sizeof(trap_frame_t) */
     // frame->sp = (uintptr_t)frame + sizeof(trap_frame_t);
     write_csr(mepc, (uint64_t)exit_user_mode_return);
@@ -361,7 +368,6 @@ void run_scheduler_demo(void) {
         tasks_cleanup();
         return;
     }
-    enter_user_mode(tasks[0].mepc, tasks[0].frame->sp, tasks[0].satp);
 
     current_task_idx = 0;
     tasks[0].state = TASK_RUNNING;
@@ -432,14 +438,6 @@ bool task_create(int slot) {
     for (size_t i = 0; i < sizeof(trap_frame_t); i++)
         raw[i] = 0;
 
-    /* id процесса — на вершину ustack: единственный способ передать данные
-     * процессу, ведь память у процессов раздельная (a0 затирается ABI ecall) */
-    // *(uint64_t*)(ustack + STACK_SIZE - 8) = (uint64_t)(slot + 1); // ругается clang-tidy тк
-    // (uint64_t)(slot + 1) — расширение от int к uint64_t стоит после сложения, поэтому замечание честное: в (slot + 1)
-    // сложение идёт в int
-    *(uint64_t*)(ustack + STACK_SIZE - 8) = (uint64_t)tasks[slot].id;
-    frame->sp = USTACK_VA + STACK_SIZE - 8;
-
     tasks[slot].id = slot + 1;
     tasks[slot].state = TASK_READY;
     tasks[slot].mepc = 0x1000UL; /* общий VA — все процессы стартуют здесь */
@@ -449,6 +447,15 @@ bool task_create(int slot) {
     tasks[slot].ustack_raw = ustack_raw;
     tasks[slot].ucode_raw = code_raw;
     tasks[slot].frame = frame;
+
+    /* id процесса — на вершину ustack: единственный способ передать данные
+     * процессу, ведь память у процессов раздельная (a0 затирается ABI ecall) */
+    *(uint64_t*)(ustack + STACK_SIZE - 8) = (uint64_t)tasks[slot].id;
+    frame->sp = USTACK_VA + STACK_SIZE - 8;
+
+    kprintf("[TASK] code PA = 0x%lx\n", (uintptr_t)code);
+    kprintf("[TASK] ustack PA = 0x%lx\n", (uintptr_t)ustack);
+
     return true;
 }
 

@@ -59,6 +59,9 @@ void pmp_set_default_user_profile(void) {
      * при загрузке ядра до появления демо. */
     write_csr(pmpaddr0, (~0ULL) >> 10);
     write_csr(pmpcfg0, PMP_R | PMP_W | PMP_X | PMP_TOR);
+    uint64_t check = read_csr(pmpaddr0);
+    if (check != ((~0ULL) >> 10))
+        kprintf("[PMP] запись проигнорирована — есть locked-регион от прошлого демо!\n");
 }
 
 /* ── Доступ к PMP CSR по индексу ───────────────────────────────────────
