@@ -11,6 +11,8 @@ project(riscv_kernel
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)  # gnu17: нужны GNU statement expressions в csr.h
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 
 set(ARCH_FLAGS
     -march=rv64gc

@@ -2,11 +2,7 @@
 #define MM_H
 
 #include "types.h"
-
-// NOLINTBEGIN(bugprone-reserved-identifier)
-extern char kernel_heap_start[];
-extern char kernel_heap_end[];
-// NOLINTEND(bugprone-reserved-identifier)
+#include "kernel_layout.h"
 
 typedef struct block_header {
     uint64_t magic;            // 8 байт: страж целостности и статуса
@@ -15,13 +11,10 @@ typedef struct block_header {
     uint8_t is_free;           // 1 байт (+ 7 байт паддинга)
 } __attribute__((aligned(16))) block_header_t;
 
-// void heap_init(void);
-// void heap_dump(void);
-// void heap_test(void);
-// void* kmalloc(size_t size);
-// void kfree(void* ptr);
 
-// Гарантируем на этапе компиляции, что размер заголовка кратен 16 (32 байта)
-_Static_assert(sizeof(block_header_t) % 16 == 0, "block_header_t must be 16-byte aligned");
+/* Заголовок кратен 16: payload после него выровнен и double-free
+ * детектор не ловит «фальшивые» заголовки внутри выравнивания. */
+_Static_assert(sizeof(block_header_t) % 16 == 0,
+               "block_header_t must be a multiple of 16");
 
 #endif /* MM_H */

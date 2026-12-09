@@ -126,15 +126,6 @@ void sched_set_shell_return_sp(uint64_t sp) {
     shell_return_sp = sp;
 }
 
-// trap_frame_t* kill_current_task(trap_frame_t* frame) {
-//     if (current_task_idx >= 0) {
-//         tasks[current_task_idx].state = TASK_DEAD;
-//     }
-//     /* Возврат в shell — через ту же точку, что и в планировщике:
-//      * mepc/sp/MPP выставляет sched_return_to_shell, дублировать нельзя. */
-//     return sched_return_to_shell(frame);
-// }
-
 trap_frame_t* kill_current_task(trap_frame_t* frame) {
     if (current_task_idx >= 0) {
         tasks[current_task_idx].state = TASK_DEAD; /* до возврата! */
@@ -145,31 +136,6 @@ trap_frame_t* kill_current_task(trap_frame_t* frame) {
     return schedule_next(frame);
 }
 
-// /* Корректно снимает задачу с исполнения: слот покидает очередь,
-//  * таймер и планировщик гасятся, управление уходит в M-mode Shell. */
-// static void kill_current_task(trap_frame_t* frame) {
-//     if (current_task_idx >= 0) tasks[current_task_idx].state = TASK_EXITED;
-//     current_task_idx = -1;
-//     scheduler_active = 0;
-//     timer_enable(false);
-
-//     frame->a0 = (uint64_t)-1;
-//     if (shell_return_sp == 0) {
-//         /* Сценарий «демо не успело инициализироваться» — корректного
-//         пути назад нет, честно сообщаем и висим в M-mode */
-//         kprintf("[SCHED] shell_return_sp не инициализирован — останов\n");
-//         timer_enable(false);
-//         for (;;)
-//             asm volatile("wfi");
-//     }
-//     frame->sp = shell_return_sp; /* НЕ frame + sizeof(trap_frame_t) */
-//     // frame->sp = (uintptr_t)frame + sizeof(trap_frame_t);
-//     write_csr(mepc, (uint64_t)exit_user_mode_return);
-//     mmu_switch(mmu_kernel_satp()); /* Гигиена: Shell всегда возвращается в
-//                                       глобальное пространство, а не в таблицы
-//                                       последнего убитого процесса */
-//     csr_set_return_mode(1);
-// }
 /**
  * @brief Выбирает следующую готовую задачу по кругу (Round-Robin).
  */
@@ -260,25 +226,13 @@ trap_frame_t* trap_handler(trap_frame_t* frame) {
             frame->a0 = get_ticks();
             break;
         }
-        // case SYS_PRINT_NUM: {
-        //     kprintf("[PROC %lu] тик %lu\n",
-        //             (unsigned long)frame->a0, (unsigned long)get_ticks());
-        //     frame->a0 = 0;
-        //     break;
-        // }
+
         case SYS_PRINT_NUM: {
             kprintf("[U-MODE] task=%lu итерация %lu\n", (unsigned long)frame->a0, (unsigned long)frame->a1);
             kprintf("[PROC %lu] итерация %lu\n", (unsigned long)frame->a0, (unsigned long)frame->a1);
             frame->a0 = 0;
             break;
         }
-
-            // case SYS_EXIT: {
-            //     uint64_t exit_code = frame->a0;
-            //     kprintf("[KERNEL] Процесс U-mode завершился через SYS_EXIT (код: %lu)\n", exit_code);
-            //     kill_current_task(frame);
-            //     return frame;
-            // }
 
         case SYS_EXIT: {
             uint64_t exit_code = frame->a0;
@@ -363,32 +317,6 @@ uint64_t sys_call(uint64_t sys_num, uint64_t arg0, uint64_t arg1) {
     asm volatile("ecall" : "+r"(a0) : "r"(a1), "r"(a7) : "memory");
     return a0;
 }
-
-// /**
-//  * @brief Поток А (U-mode): выполняет вычисления без добровольной уступки CPU.
-//  */
-// static void worker_task_a(void) {
-//     uint64_t iter = 0;
-//     for (;;) {
-//         if ((iter % 2000000ULL) == 0) {
-//             sys_call(SYS_PRINT, (uint64_t) "  [TASK A | U-mode] Выполняю вычисления...\n", 0);
-//         }
-//         iter++;
-//     }
-// }
-
-// /**
-//  * @brief Поток Б (U-mode): конкурирует за процессорное время с Потоком А.
-//  */
-// static void worker_task_b(void) {
-//     uint64_t iter = 0;
-//     for (;;) {
-//         if ((iter % 2000000ULL) == 0) {
-//             sys_call(SYS_PRINT, (uint64_t) "  [TASK B | U-mode] Параллельный поток активен!\n", 0);
-//         }
-//         iter++;
-//     }
-// }
 
 static void tasks_cleanup(void) {
     for (int i = 0; i < MAX_TASKS; i++) {
