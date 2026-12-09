@@ -1,4 +1,5 @@
 #include "string.h"
+#include "types.h"
 
 /**
  * @brief Сравнивает две NUL-терминированные строки (bare-metal аналог strcmp).
@@ -22,9 +23,32 @@ int kstrcmp(const char* s1, const char* s2) {
  * @param s Указатель на строку.
  * @return Количество символов в строке без учёта завершающего '\0'.
  */
-int kstrlen(const char* s) {
-    int len = 0;
+size_t kstrlen(const char* s) {
+    size_t len = 0;
     while (s[len])
         len++;
     return len;
 }
+
+/**
+ * @brief Заполняет память заданным значением.
+ * @param dst Указатель на область памяти. dst должен быть валидным указателем на область не менее n байт.
+ * @param c Значение для заполнения.
+ * @param n Количество байт для заполнения.
+ * @return Указатель на область памяти.
+ */
+void* kmemset(void* dst, int c, size_t n) {
+    uint8_t* p = (uint8_t*)dst;
+    while (n--) {
+        *p++ = (uint8_t)c;
+    }
+    return dst;
+}
+
+
+// void* kmemset(void* dst, int c, size_t n) {
+//     unsigned char* p = (unsigned char*)dst;
+//     for (size_t i = 0; i < n; i++)
+//         p[i] = (unsigned char)c;
+//     return dst;
+// }
