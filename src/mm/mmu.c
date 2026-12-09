@@ -2,16 +2,6 @@
 #include "console.h"
 #include "csr.h"
 
-/* ── Биты PTE (Sv39) ─────────────────────────────────────────────────────── */
-#define PTE_V (1ULL << 0) /* Валидная запись */
-#define PTE_R (1ULL << 1) /* Чтение */
-#define PTE_W (1ULL << 2) /* Запись */
-#define PTE_X (1ULL << 3) /* Исполнение */
-#define PTE_U (1ULL << 4) /* Доступно в U-mode */
-#define PTE_G (1ULL << 5) /* Глобальная */
-#define PTE_A (1ULL << 6) /* Accessed  — обязателен: без SADT железо не ставит само */
-#define PTE_D (1ULL << 7) /* Dirty     — обязателен для записи, иначе Store Fault */
-
 #define PTE_PPN_SHIFT 10
 
 /* satp: MODE=8 (Sv39) в битах 63:60, PPN корневой таблицы в битах 43:0 */
@@ -149,7 +139,13 @@ bool mmu_map_page(uint64_t* root, uintptr_t va, uintptr_t pa, uint64_t flags) {
     }
 
     /* Уровень 3: лист 4 КиБ. A ставим сразу — SADT железо не выставит. */
-    l3[(va >> 12) & 0x1FF] = MAKE_PTE(pa, flags | PTE_A);
+    l3[(va >> 12) & 0x1FF] = MAKE_PTE(pa, flags | PTE_V | PTE_A);
+
+
+    uint64_t pte = MAKE_PTE(pa, flags | PTE_V | PTE_A);
+    l3[(va >> 12) & 0x1FF] = pte;
+    kprintf("[MMU] map VA 0x%lx -> PA 0x%lx, PTE 0x%lx\n", (unsigned long)va, (unsigned long)pa, (unsigned long)pte);
+
     return true;
 }
 

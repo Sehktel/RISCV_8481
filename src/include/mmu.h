@@ -4,11 +4,16 @@
 #include "types.h"
 
 /* Флаги PTE для mmu_map_page (значения — спецификация Sv39). */
-#define MMU_PTE_R (1ULL << 1)
-#define MMU_PTE_W (1ULL << 2)
-#define MMU_PTE_X (1ULL << 3)
-#define MMU_PTE_U (1ULL << 4)
-#define MMU_PTE_D (1ULL << 7)
+/* ── Биты PTE (Sv39) ─────────────────────────────────────────────────────── */
+#define PTE_V (1ULL << 0) /* Валидная запись */
+#define PTE_R (1ULL << 1) /* Чтение */
+#define PTE_W (1ULL << 2) /* Запись */
+#define PTE_X (1ULL << 3) /* Исполнение */
+#define PTE_U (1ULL << 4) /* Доступно в U-mode */
+#define PTE_G (1ULL << 5) /* Глобальная */
+#define PTE_A (1ULL << 6) /* Accessed  — обязателен: без SADT железо не ставит само */
+#define PTE_D (1ULL << 7) /* Dirty     — обязателен для записи, иначе Store Fault */
+
 
 /**
  * @brief Инициализирует таблицы страниц Sv39 (этап 1: identity-мегапейдж).
