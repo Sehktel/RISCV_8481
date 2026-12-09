@@ -71,6 +71,9 @@ trap_vector:
     csrr t0, mscratch
     sd t0,   240(sp)
 
+    csrr t0, mepc           # добавить: PC прерванной задачи
+    sd   t0, 248(sp)        # добавить: слот mepc во фрейме
+
     # Передаём текущий trap_frame_t* в a0; C-обработчик вернёт trap_frame_t* следующего потока
     mv a0, sp
     jal ra, trap_handler
@@ -115,6 +118,9 @@ trap_vector:
     ld t4,   216(sp)
     ld t5,   224(sp)
     ld t6,   232(sp)
+
+    ld   t0, 248(sp)
+    csrw mepc, t0
 
     # Освобождаем фрейм на стеке ядра и возвращаем U-sp в sp, а стек ядра в mscratch
     addi sp, sp, 256

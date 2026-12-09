@@ -9,11 +9,13 @@
 #include "trap.h"
 #include "types.h"
 #include "uart.h" /* print */
+#include "syscall.h" /* SYS_PRINT, SYS_GET_TICKS, SYS_EXIT */
+#include "string.h" /* memset */
 
 // Состояния потока и дескриптор задачи (Task Control Block)
 #define MAX_TASKS 4
 
-#define SYS_PRINT_NUM 3ULL
+// #define SYS_PRINT_NUM 3ULL
 
 /* Образ U-программы: PA начала/конца секции .user_prog (identity-компиляция) */
 extern const uint8_t user_prog_start[];
@@ -26,11 +28,6 @@ extern const uint8_t user_prog_end[];
 #define MSTATUS_MPIE (1ULL << 7)      // Предыдущее состояние MIE до входа в ловушку
 #define MSTATUS_MPP_MASK (3ULL << 11) // Маска режима привилегий (00=U, 01=S, 11=M)
 #define MIE_MTIE (1ULL << 7) // Разрешение прерываний от машинного таймера
-
-// Таблица системных вызовов (ABI RISC-V: номер в a7, аргументы в a0..a2)
-#define SYS_PRINT 1ULL
-#define SYS_GET_TICKS 2ULL
-#define SYS_EXIT 93ULL
 
 // Код прерывания машинного таймера (старший бит 63 = 1, код = 7)
 #define MCAUSE_TIMER_INTERRUPT ((1ULL << 63) | 7ULL)
@@ -46,6 +43,9 @@ extern const uint8_t user_prog_end[];
 #define CAUSE_INSTRUCTION_PAGE_FAULT 12ULL /* Fetch: VA нет в таблицах */
 #define CAUSE_LOAD_PAGE_FAULT 13ULL        /* Load: VA нет в таблицах */
 #define CAUSE_STORE_PAGE_FAULT 15ULL       /* Store/AMO: VA нет в таблицах */
+
+/* Регион этапа 2: L1[256], каноническая (знакорасширенная) форма VA */
+#define USTACK_VA 0xFFFFFFC000000000ULL
 
 typedef enum { TASK_UNUSED = 0, TASK_READY = 1, TASK_RUNNING = 2, TASK_EXITED = 3 } task_state_t;
 
@@ -82,11 +82,8 @@ typedef struct {
     uint64_t t5;
     uint64_t t6;
     uint64_t sp;
-    uint64_t padding;
+    uint64_t mepc;   /* было: padding */
 } trap_frame_t;
-
-// extern trap_frame_t* schedule_next(trap_frame_t* current_frame);
-// extern trap_frame_t* trap_handler(trap_frame_t* frame);
 
 typedef struct {
     int id;
@@ -149,7 +146,7 @@ static void kill_current_task(trap_frame_t* frame) {
 trap_frame_t* schedule_next(trap_frame_t* current_frame) {
     /* Сохраняем контекст прерванной задачи (если она ещё жива) */
     if (current_task_idx >= 0 && tasks[current_task_idx].state == TASK_RUNNING) {
-        tasks[current_task_idx].mepc = read_csr(mepc);
+        // tasks[current_task_idx].mepc = read_csr(mepc);
         tasks[current_task_idx].frame = current_frame;
         tasks[current_task_idx].state = TASK_READY;
     }
@@ -161,7 +158,7 @@ trap_frame_t* schedule_next(trap_frame_t* current_frame) {
         current_task_idx = next_idx;
         tasks[next_idx].state = TASK_RUNNING;
 
-        write_csr(mepc, tasks[next_idx].mepc);
+        // write_csr(mepc, tasks[next_idx].mepc);
         csr_set_return_mode(0);           /* mret ведёт в U-задачу — назначено явно */
         mmu_switch(tasks[next_idx].satp); /* satp + sfence.vma: контекст памяти
                                              новой задачи активен до mret */
@@ -233,6 +230,18 @@ trap_frame_t* trap_handler(trap_frame_t* frame) {
             frame->a0 = get_ticks();
             break;
         }
+        // case SYS_PRINT_NUM: {
+        //     kprintf("[PROC %lu] тик %lu\n",
+        //             (unsigned long)frame->a0, (unsigned long)get_ticks());
+        //     frame->a0 = 0;
+        //     break;
+        // }
+        case SYS_PRINT_NUM: {
+            kprintf("[PROC %lu] итерация %lu\n",
+                    (unsigned long)frame->a0, (unsigned long)frame->a1);
+            frame->a0 = 0;
+            break;
+        }
 
         case SYS_EXIT: {
             uint64_t exit_code = frame->a0;
@@ -246,7 +255,9 @@ trap_frame_t* trap_handler(trap_frame_t* frame) {
             break;
         }
 
-        write_csr(mepc, mepc + 4);
+        /* было: write_csr(mepc, mepc + 4); */
+        frame->mepc += 4;
+
         return frame;
     }
 
@@ -337,18 +348,19 @@ uint64_t sys_call(uint64_t sys_num, uint64_t arg0, uint64_t arg1) {
 
 static void tasks_cleanup(void) {
     for (int i = 0; i < MAX_TASKS; i++) {
-        kfree(tasks[i].kstack);
-        kfree(tasks[i].ustack);
-        tasks[i].kstack = NULL;
-        tasks[i].ustack = NULL;
-        tasks[i].frame = NULL;
-        tasks[i].state = TASK_UNUSED;
+        if (tasks[i].state == TASK_UNUSED) continue;
 
-        kfree(tasks[i].ustack_raw);
-        kfree(tasks[i].ucode_raw);
+        if (tasks[i].kstack)     kfree(tasks[i].kstack);
+        if (tasks[i].ucode_raw)  kfree(tasks[i].ucode_raw);
+        if (tasks[i].ustack_raw) kfree(tasks[i].ustack_raw);
+
+        tasks[i].kstack     = NULL;
+        tasks[i].ustack     = NULL;
+        tasks[i].ucode_raw  = NULL;
         tasks[i].ustack_raw = NULL;
-        tasks[i].ucode_raw = NULL;
-        tasks[i].mepc = 0;
+        tasks[i].frame      = NULL;
+        tasks[i].mepc       = 0;
+        tasks[i].state      = TASK_UNUSED;
     }
 }
 
@@ -390,7 +402,7 @@ void run_scheduler_demo(void) {
 
 bool task_create(int slot) {
     const size_t STACK_SIZE = 4096;
-    const uintptr_t USTACK_VA = 0x4000000000UL; /* регион этапа 2: L1[256] */
+    //const uintptr_t USTACK_VA = 0x4000000000UL; /* регион этапа 2: L1[256] */
 
     uint8_t* kstack = kmalloc(STACK_SIZE); /* стек ядра: PA, M-mode — мапа не нужна */
     if (kstack == NULL) return false;
@@ -423,8 +435,8 @@ bool task_create(int slot) {
     for (size_t i = 0; i < prog_len; i++)
         code[i] = src[i];
 
-    bool  ok = mmu_map_page(root, 0x1000UL,  (uintptr_t)code,   MMU_PTE_R | MMU_PTE_X | MMU_PTE_U | MMU_PTE_D);
-    ok = ok && mmu_map_page(root, USTACK_VA, (uintptr_t)ustack, MMU_PTE_R | MMU_PTE_W | MMU_PTE_U | MMU_PTE_D);
+    bool  ok = mmu_map_page(root, 0x1000UL,  (uintptr_t)code,   PTE_R | PTE_X | PTE_U | PTE_D);
+    ok = ok && mmu_map_page(root, USTACK_VA, (uintptr_t)ustack, PTE_R | PTE_W | PTE_U | PTE_D);
     if (!ok) {
         kfree(kstack);
         kfree(code_raw);
@@ -434,9 +446,13 @@ bool task_create(int slot) {
 
     /* Начальный trap_frame_t на вершине kstack */
     trap_frame_t* frame = (trap_frame_t*)(kstack + STACK_SIZE - sizeof(trap_frame_t));
-    uint8_t* raw = (uint8_t*)frame;
-    for (size_t i = 0; i < sizeof(trap_frame_t); i++)
-        raw[i] = 0;
+    kmemset(frame, 0, sizeof(trap_frame_t));
+    frame->mepc = (uint64_t)user_prog_start;   /* VA/PA — с вашей identity-линковкой одно и то же */
+    frame->sp   = (uint64_t)(ustack + STACK_SIZE - 8);  /* вершина со слотом id */
+    /* id лежит на вершине ustack — пролог его прочитает сам */
+    // uint8_t* raw = (uint8_t*)frame;
+    // for (size_t i = 0; i < sizeof(trap_frame_t); i++)
+    //     raw[i] = 0;
 
     tasks[slot].id = slot + 1;
     tasks[slot].state = TASK_READY;
@@ -451,11 +467,12 @@ bool task_create(int slot) {
     /* id процесса — на вершину ustack: единственный способ передать данные
      * процессу, ведь память у процессов раздельная (a0 затирается ABI ecall) */
     *(uint64_t*)(ustack + STACK_SIZE - 8) = (uint64_t)tasks[slot].id;
-    frame->sp = USTACK_VA + STACK_SIZE - 8;
+    // frame->sp = USTACK_VA + STACK_SIZE - 8;
 
     kprintf("[TASK] code PA = 0x%lx\n", (uintptr_t)code);
     kprintf("[TASK] ustack PA = 0x%lx\n", (uintptr_t)ustack);
-
+    kprintf("[TASK] task %lu root PA = 0x%lx, satp = 0x%lx\n",
+        (unsigned long)tasks[slot].id, (uintptr_t)root, tasks[slot].satp);
     return true;
 }
 
