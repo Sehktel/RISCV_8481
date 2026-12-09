@@ -22,7 +22,14 @@ QEMU_CMD = (
 LOG = "build/qemu-smoke.log"
 
 # Команды контрактного прогона (из HOWTO, этап 1)
-COMMANDS = ["info", "memtest", "usermode", "pmptest", "exit"]
+COMMANDS = [
+    "info",
+    "memtest",
+    "usermode",
+    "pmptest",
+    "multitask",
+    "exit",
+]
 
 # (подстрока, человеческое описание проверки) — порядок отражает контракт
 CHECKS = [
@@ -34,9 +41,12 @@ CHECKS = [
     ("kfree: Invalid/corrupted header", "heap: double-free пойман"),
     ("SYS_GET_TICKS вернул ненулевое время", "usermode: ecall вернул тики"),
     ("Процесс U-mode завершился через SYS_EXIT (код: 0)", "usermode: SYS_EXIT"),
-    ("SECURITY] MMU Violation! Store/AMO Page Fault", "pmptest: классификация page fault"),
+    ("[SECURITY] MMU Violation! Store/AMO Page Fault", "pmptest: классификация page fault"),
     ("mtval=0x10000000", "pmptest: точный адрес нарушения"),
     ("Ядро устояло, управление возвращено в M-mode Shell", "pmptest: возврат в Shell"),
+    ("[U-MODE] task=1", "multitask: задача 1 исполняется по VA 0x1000 и печатает свой id"),
+    ("[U-MODE] task=2", "multitask: задача 2 исполняется по тому же VA 0x1000 — своя физика"),
+    ("[SCHED] Демонстрация планировщика завершена", "multitask: возврат в Shell после демо"),
     ("Завершение работы системы", "exit: штатное завершение"),
 ]
 

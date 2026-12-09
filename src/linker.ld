@@ -23,6 +23,8 @@ SECTIONS
     *(.text .text.*)
   } > ram :text
 
+  .user_prog : { KEEP(*(.user_prog)) }
+
   /* .rodata тоже можно держать в text-сегменте: он R-X, а константам
      исполнение не мешает. Хотите строже — вынесите в отдельный PT_LOAD FLAGS(4) (только R). */
   .rodata : {

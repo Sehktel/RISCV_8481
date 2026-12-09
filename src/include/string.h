@@ -1,7 +1,9 @@
 #ifndef STRING_H
 #define STRING_H
+#include "types.h"
 
 int kstrcmp(const char* s1, const char* s2);
-int kstrlen(const char* s);
+size_t kstrlen(const char* s);
+void* kmemset(void* dst, int c, size_t n);
 
 #endif /* STRING_H */

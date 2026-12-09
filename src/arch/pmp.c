@@ -4,13 +4,6 @@
 #include "console.h"
 #include "kernel_layout.h"
 
-/* ── Биты поля pmpcfg ────────────────────────────────────────────────── */
-#define PMP_CFG_R (1u << 0)
-#define PMP_CFG_W (1u << 1)
-#define PMP_CFG_X (1u << 2)
-#define PMP_CFG_A_TOR (1u << 3) /* A = 01: TOR */
-#define PMP_CFG_L (1u << 7)     /* НЕ ставим: ограничиваем только U-mode */
-
 /**
  * @brief Настраивает аппаратную защиту памяти PMP (режим TOR) для процесса U-mode.
  *
@@ -38,13 +31,13 @@ void pmp_configure_user(uintptr_t ustack_base, uintptr_t ustack_top) {
     write_csr(pmpaddr5, ustack_top >> 2);
     write_csr(pmpaddr6, ((uintptr_t)kernel_ram_end - 1) >> 2);
 
-    uint64_t cfg = (PMP_TOR) |                         // entry0: низ закрыт
-                   ((PMP_TOR | PMP_R | PMP_X) << 8) |  // entry1: код
-                   ((PMP_TOR) << 16) |                 // entry2: запрет ядра
-                   ((PMP_TOR | PMP_R) << 24) |         // entry3: таблицы, только чтение
-                   ((PMP_TOR) << 32) |                 // entry4: запрет до стека
-                   ((PMP_TOR | PMP_R | PMP_W) << 40) | // entry5: стек задачи
-                   ((PMP_TOR) << 48);                  // entry6: верх закрыт
+    uint64_t cfg = (PMP_CFG_A_TOR) |                                 /* entry0: низ закрыт */
+                   ((PMP_CFG_A_TOR | PMP_CFG_R | PMP_CFG_X) << 8) |  /* entry1: код R|X */
+                   ((PMP_CFG_A_TOR) << 16) |                         /* entry2: запрет ядра */
+                   ((PMP_CFG_A_TOR | PMP_CFG_R) << 24) |             /* entry3: таблицы R */
+                   ((PMP_CFG_A_TOR) << 32) |                         // entry4: запрет до стека
+                   ((PMP_CFG_A_TOR | PMP_CFG_R | PMP_CFG_W) << 40) | /* entry5: стек задачи */
+                   ((PMP_CFG_A_TOR) << 48);                          /* entry6: верх закрыт */
     write_csr(pmpcfg0, cfg);
 
     asm volatile("sfence.vma zero, zero" ::: "memory");
@@ -58,7 +51,9 @@ void pmp_set_default_user_profile(void) {
      * ограничения видит только U-mode. Ровно та конфигурация, что стояла
      * при загрузке ядра до появления демо. */
     write_csr(pmpaddr0, (~0ULL) >> 10);
-    write_csr(pmpcfg0, PMP_R | PMP_W | PMP_X | PMP_TOR);
+    write_csr(pmpcfg0, PMP_CFG_R | PMP_CFG_W | PMP_CFG_X | PMP_CFG_A_TOR);
+    uint64_t check = read_csr(pmpaddr0);
+    if (check != ((~0ULL) >> 10)) kprintf("[PMP] запись проигнорирована — есть locked-регион от прошлого демо!\n");
 }
 
 /* ── Доступ к PMP CSR по индексу ───────────────────────────────────────

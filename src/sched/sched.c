@@ -3,13 +3,23 @@
 #include "csr.h"
 #include "heap.h" /* kmalloc, kfree */
 #include "kernel_layout.h"
+#include "mmu.h"
 #include "pmp.h"
-#include "timer.h" /* см. пункт 3 */
+#include "string.h"  /* memset */
+#include "syscall.h" /* SYS_PRINT, SYS_GET_TICKS, SYS_EXIT */
+#include "timer.h"   /* см. пункт 3 */
+#include "trap.h"
 #include "types.h"
 #include "uart.h" /* print */
 
 // Состояния потока и дескриптор задачи (Task Control Block)
 #define MAX_TASKS 4
+
+// #define SYS_PRINT_NUM 3ULL
+
+/* Образ U-программы: PA начала/конца секции .user_prog (identity-компиляция) */
+extern const uint8_t user_prog_start[];
+extern const uint8_t user_prog_end[];
 
 /* ULL -- суффик unsigned long long -- гарантированное 64 битное число */
 
@@ -18,11 +28,6 @@
 #define MSTATUS_MPIE (1ULL << 7)      // Предыдущее состояние MIE до входа в ловушку
 #define MSTATUS_MPP_MASK (3ULL << 11) // Маска режима привилегий (00=U, 01=S, 11=M)
 #define MIE_MTIE (1ULL << 7) // Разрешение прерываний от машинного таймера
-
-// Таблица системных вызовов (ABI RISC-V: номер в a7, аргументы в a0..a2)
-#define SYS_PRINT 1ULL
-#define SYS_GET_TICKS 2ULL
-#define SYS_EXIT 93ULL
 
 // Код прерывания машинного таймера (старший бит 63 = 1, код = 7)
 #define MCAUSE_TIMER_INTERRUPT ((1ULL << 63) | 7ULL)
@@ -39,7 +44,16 @@
 #define CAUSE_LOAD_PAGE_FAULT 13ULL        /* Load: VA нет в таблицах */
 #define CAUSE_STORE_PAGE_FAULT 15ULL       /* Store/AMO: VA нет в таблицах */
 
-typedef enum { TASK_UNUSED = 0, TASK_READY = 1, TASK_RUNNING = 2, TASK_EXITED = 3 } task_state_t;
+/* Регион этапа 2: L1[256], каноническая (знакорасширенная) форма VA */
+#define USTACK_VA 0xFFFFFFC000000000ULL
+
+typedef enum {
+    TASK_UNUSED = 0,
+    TASK_READY = 1,
+    TASK_RUNNING = 2,
+    TASK_EXITED = 3, // Штатно завершилась своими силами
+    TASK_DEAD = 4    // Убита принудительно (помогли)
+} task_state_t;
 
 // Структура сохранённого контекста (должна строго соответствовать смещениям в trap_vector)
 typedef struct {
@@ -74,19 +88,20 @@ typedef struct {
     uint64_t t5;
     uint64_t t6;
     uint64_t sp;
-    uint64_t padding;
+    uint64_t mepc; /* было: padding */
 } trap_frame_t;
-
-extern trap_frame_t* schedule_next(trap_frame_t* current_frame);
-extern trap_frame_t* trap_handler(trap_frame_t* frame);
 
 typedef struct {
     int id;
     task_state_t state;
+    uint64_t* root; /* PA корневой таблицы — владелец освобождения пула */
+    uint64_t satp; // Контекст памяти задачи (Sv39), подменяется при переключении
     uint64_t mepc;   // Сохранённый счётчик команд потока
     uint8_t* kstack; // Выделенный в куче стек ядра (на вершине лежит trap_frame_t)
     uint8_t* ustack; // Выделенный в куче стек пользователя
     trap_frame_t* frame; // Указатель на контекст 32 регистров в kstack
+    uint8_t* ustack_raw; // не выровненный указатель kmalloc (для kfree)
+    uint8_t* ucode_raw;  // сырой блок копии кода (для kfree)
 } task_t;
 
 static task_t tasks[MAX_TASKS];
@@ -98,35 +113,36 @@ static uintptr_t shell_return_sp = 0;
 
 static void tasks_cleanup(void);
 static trap_frame_t* sched_return_to_shell(trap_frame_t* frame);
+
 static void user_task(void);
 
 static void rogue_uart_task(void);
+
+static uint8_t* kmalloc_page(size_t size, uint8_t** raw_out);
+
+trap_frame_t* schedule_next(trap_frame_t* current_frame);
 
 void sched_set_shell_return_sp(uint64_t sp) {
     shell_return_sp = sp;
 }
 
-/* Корректно снимает задачу с исполнения: слот покидает очередь,
- * таймер и планировщик гасятся, управление уходит в M-mode Shell. */
-static void kill_current_task(trap_frame_t* frame) {
-    if (current_task_idx >= 0) tasks[current_task_idx].state = TASK_EXITED;
-    current_task_idx = -1;
-    scheduler_active = 0;
-    timer_enable(false);
-
-    frame->a0 = (uint64_t)-1;
-    frame->sp = shell_return_sp; /* НЕ frame + sizeof(trap_frame_t) */
-    // frame->sp = (uintptr_t)frame + sizeof(trap_frame_t);
-    write_csr(mepc, (uint64_t)exit_user_mode_return);
-    csr_set_return_mode(1);
+trap_frame_t* kill_current_task(trap_frame_t* frame) {
+    if (current_task_idx >= 0) {
+        tasks[current_task_idx].state = TASK_DEAD; /* до возврата! */
+    }
+    /* Не «в shell», а «к следующему исполнителю»: если есть другие
+     * READY-задачи — они получат квант; если нет — schedule_next сам
+     * сворачивает демо через sched_return_to_shell. */
+    return schedule_next(frame);
 }
+
 /**
  * @brief Выбирает следующую готовую задачу по кругу (Round-Robin).
  */
 trap_frame_t* schedule_next(trap_frame_t* current_frame) {
     /* Сохраняем контекст прерванной задачи (если она ещё жива) */
     if (current_task_idx >= 0 && tasks[current_task_idx].state == TASK_RUNNING) {
-        tasks[current_task_idx].mepc = read_csr(mepc);
+        // tasks[current_task_idx].mepc = read_csr(mepc);
         tasks[current_task_idx].frame = current_frame;
         tasks[current_task_idx].state = TASK_READY;
     }
@@ -138,8 +154,10 @@ trap_frame_t* schedule_next(trap_frame_t* current_frame) {
         current_task_idx = next_idx;
         tasks[next_idx].state = TASK_RUNNING;
 
-        write_csr(mepc, tasks[next_idx].mepc);
-        csr_set_return_mode(0); /* mret ведёт в U-задачу — назначено явно */
+        // write_csr(mepc, tasks[next_idx].mepc);
+        csr_set_return_mode(0);           /* mret ведёт в U-задачу — назначено явно */
+        mmu_switch(tasks[next_idx].satp); /* satp + sfence.vma: контекст памяти
+                                             новой задачи активен до mret */
         return tasks[next_idx].frame;
     }
 
@@ -209,19 +227,29 @@ trap_frame_t* trap_handler(trap_frame_t* frame) {
             break;
         }
 
+        case SYS_PRINT_NUM: {
+            kprintf("[U-MODE] task=%lu итерация %lu\n", (unsigned long)frame->a0, (unsigned long)frame->a1);
+            // kprintf("[PROC %lu] итерация %lu\n", (unsigned long)frame->a0, (unsigned long)frame->a1);
+            frame->a0 = 0;
+            break;
+        }
+
         case SYS_EXIT: {
             uint64_t exit_code = frame->a0;
             kprintf("[KERNEL] Процесс U-mode завершился через SYS_EXIT (код: %lu)\n", exit_code);
             kill_current_task(frame);
-            return frame;
+            return schedule_next(frame); // Планировщик выберет следующий контекст (shell)
         }
+
         default:
             kprintf("[SECURITY] Неизвестный syscall %lu из U-mode (mepc=0x%lx)\n", sys_num, mepc);
             frame->a0 = (uint64_t)-1;
             break;
         }
 
-        write_csr(mepc, mepc + 4);
+        /* было: write_csr(mepc, mepc + 4); */
+        frame->mepc += 4;
+
         return frame;
     }
 
@@ -238,6 +266,12 @@ trap_frame_t* trap_handler(trap_frame_t* frame) {
         kprintf("\n[SECURITY] PMP Violation! %s\n", fault_type);
         kprintf("[SECURITY] mcause=%lu | mepc=0x%lx | mtval=0x%lx — процесс принудительно завершён!\n", mcause, mepc,
                 mtval);
+
+        uint64_t mstatus = read_csr(mstatus);
+        kprintf("[SECURITY] mstatus=%lx (MPRV=%lu, MPP=%lu) satp=%lx mscratch=%lx\n", mstatus,
+                (mstatus >> 17) & 1, /* MPRV */
+                (mstatus >> 11) & 3, /* MPP: 00=U, 01=S, 11=M */
+                read_csr(satp), read_csr(mscratch));
 
         kill_current_task(frame);
         return frame;
@@ -284,41 +318,26 @@ uint64_t sys_call(uint64_t sys_num, uint64_t arg0, uint64_t arg1) {
     return a0;
 }
 
-/**
- * @brief Поток А (U-mode): выполняет вычисления без добровольной уступки CPU.
- */
-static void worker_task_a(void) {
-    uint64_t iter = 0;
-    for (;;) {
-        if ((iter % 2000000ULL) == 0) {
-            sys_call(SYS_PRINT, (uint64_t) "  [TASK A | U-mode] Выполняю вычисления...\n", 0);
-        }
-        iter++;
-    }
-}
-
-/**
- * @brief Поток Б (U-mode): конкурирует за процессорное время с Потоком А.
- */
-static void worker_task_b(void) {
-    uint64_t iter = 0;
-    for (;;) {
-        if ((iter % 2000000ULL) == 0) {
-            sys_call(SYS_PRINT, (uint64_t) "  [TASK B | U-mode] Параллельный поток активен!\n", 0);
-        }
-        iter++;
-    }
-}
-
 static void tasks_cleanup(void) {
     for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state == TASK_UNUSED) continue;
+
+        /* Порядок важен: сначала адресное пространство (пул таблиц),
+         * потом страницы из heap — и каждое освобождение ровно один раз. */
+        if (tasks[i].root) mmu_destroy_aspace(tasks[i].root);
+
         kfree(tasks[i].kstack);
-        kfree(tasks[i].ustack);
+        kfree(tasks[i].ucode_raw);
+        kfree(tasks[i].ustack_raw);
+
+        tasks[i].root = NULL;
         tasks[i].kstack = NULL;
         tasks[i].ustack = NULL;
+        tasks[i].ucode_raw = NULL;
+        tasks[i].ustack_raw = NULL;
         tasks[i].frame = NULL;
-        tasks[i].state = TASK_UNUSED;
         tasks[i].mepc = 0;
+        tasks[i].state = TASK_UNUSED;
     }
 }
 
@@ -333,7 +352,7 @@ void run_scheduler_demo(void) {
     timer_ticks_count = 0;
     pmp_set_default_user_profile();
 
-    if (!task_create(0, worker_task_a) || !task_create(1, worker_task_b)) {
+    if (!task_create(0) || !task_create(1)) {
         kprintf("[ERROR] Не удалось выделить память под задачи планировщика\n");
         tasks_cleanup();
         return;
@@ -352,39 +371,86 @@ void run_scheduler_demo(void) {
             SCHED_QUANTUM_MS);
     timer_enable(true);
 
-    enter_user_mode(tasks[0].mepc, tasks[0].frame->sp);
+    enter_user_mode(tasks[0].mepc, tasks[0].frame->sp, tasks[0].satp);
 
     kprintf("[SCHED] Демонстрация планировщика завершена. Освобождаем память задач...\n");
     tasks_cleanup();
 }
 
-/**
- * @brief Инициализирует слот задачи в планировщике и формирует начальный trap_frame_t.
- */
-bool task_create(int slot, void (*entry)(void)) {
-    const size_t stack_size = 4096;
-    uint8_t* kstack = (uint8_t*)kmalloc(stack_size);
-    uint8_t* ustack = (uint8_t*)kmalloc(stack_size);
-    if (kstack == NULL || ustack == NULL) {
+bool task_create(int slot) {
+    const size_t STACK_SIZE = 4096;
+    // const uintptr_t USTACK_VA = 0x4000000000UL; /* регион этапа 2: L1[256] */
+
+    uint8_t* kstack = kmalloc(STACK_SIZE); /* стек ядра: PA, M-mode — мапа не нужна */
+    if (kstack == NULL) return false;
+
+    /* Копия программы и ustack: выровненные страницы из кучи (PA) */
+    uint8_t* code_raw = NULL;
+    uint8_t* ustack_raw = NULL;
+    size_t prog_len = (size_t)((uintptr_t)user_prog_end - (uintptr_t)user_prog_start);
+    uint8_t* code = kmalloc_page(prog_len, &code_raw);
+    uint8_t* ustack = kmalloc_page(STACK_SIZE, &ustack_raw);
+    if (code == NULL || ustack == NULL) {
         kfree(kstack);
-        kfree(ustack);
+        kfree(code_raw);
+        kfree(ustack_raw);
         return false;
     }
 
-    /*  Размещаем начальный 256-байтный контекст на вершине стека ядра задачи */
-    trap_frame_t* frame = (trap_frame_t*)(kstack + stack_size - sizeof(trap_frame_t));
-    uint8_t* raw = (uint8_t*)frame;
-    for (size_t i = 0; i < sizeof(trap_frame_t); i++) {
-        raw[i] = 0;
+    /* Адресное пространство процесса из пула таблиц */
+    uint64_t* root = mmu_create_aspace();
+    if (root == NULL) {
+        kfree(kstack);
+        kfree(code_raw);
+        kfree(ustack_raw);
+        return false;
     }
-    frame->sp = (uintptr_t)(ustack + stack_size);
+
+    /* Копируем программу в приватную страницу: каждый процесс получит
+     * свою физику — это и есть демонстрация «общий VA, разные PA». */
+    const uint8_t* src = user_prog_start;
+    for (size_t i = 0; i < prog_len; i++)
+        code[i] = src[i];
+
+    bool ok = mmu_map_page(root, 0x1000UL, (uintptr_t)code, PTE_R | PTE_X | PTE_U | PTE_D);
+    ok = ok && mmu_map_page(root, USTACK_VA, (uintptr_t)ustack, PTE_R | PTE_W | PTE_U | PTE_D);
+    if (!ok) {
+        kfree(kstack);
+        kfree(code_raw);
+        kfree(ustack_raw);
+        mmu_destroy_aspace(root); /* откатываем и пул таблиц */
+        return false;
+    }
+
+    /* Начальный trap_frame_t на вершине kstack */
+    trap_frame_t* frame = (trap_frame_t*)(kstack + STACK_SIZE - sizeof(trap_frame_t));
+    // kmemset(frame, 0, sizeof(trap_frame_t));
+    // frame->mepc = (uint64_t)user_prog_start;              /* VA == PA, identity-линковка */
+    // frame->sp   = (uint64_t)(USTACK_VA + STACK_SIZE - 8); /* VA, канонический регион */
+    kmemset(frame, 0, sizeof(trap_frame_t));
+    frame->mepc = 0x1000UL; /* VA точки входа в АДРЕСНОМ ПРОСТРАНСТВЕ процесса */
+    frame->sp = (uint64_t)(USTACK_VA + STACK_SIZE - 8);
 
     tasks[slot].id = slot + 1;
     tasks[slot].state = TASK_READY;
-    tasks[slot].mepc = (uintptr_t)entry;
+    tasks[slot].mepc = 0x1000UL; /* общий VA — все процессы стартуют здесь */
+    tasks[slot].satp = mmu_satp_of(root);
+    tasks[slot].root = root;
     tasks[slot].kstack = kstack;
-    tasks[slot].ustack = ustack;
+    tasks[slot].ustack = ustack; /* VA-публикация больше не нужна, но поле живёт */
+    tasks[slot].ustack_raw = ustack_raw;
+    tasks[slot].ucode_raw = code_raw;
     tasks[slot].frame = frame;
+
+    /* id процесса — на вершину ustack: единственный способ передать данные
+     * процессу, ведь память у процессов раздельная (a0 затирается ABI ecall) */
+    *(uint64_t*)(ustack + STACK_SIZE - 8) = (uint64_t)tasks[slot].id;
+    // frame->sp = USTACK_VA + STACK_SIZE - 8;
+
+    kprintf("[TASK] code PA = 0x%lx\n", (uintptr_t)code);
+    kprintf("[TASK] ustack PA = 0x%lx\n", (uintptr_t)ustack);
+    kprintf("[TASK] task %lu root PA = 0x%lx, satp = 0x%lx\n", (unsigned long)tasks[slot].id, (uintptr_t)root,
+            tasks[slot].satp);
     return true;
 }
 
@@ -395,17 +461,20 @@ void sched_clear_current_task(void) {
     current_task_idx = -1;
 }
 
-/* Завершает демо: направляет возврат из ловушки в точку выхода в M-mode
- * Shell (exit_user_mode_return), гасит таймер и планировщик. Вызывается,
- * когда демо исчерпано — но ни одна задача при этом не «убивается». */
 static trap_frame_t* sched_return_to_shell(trap_frame_t* frame) {
     timer_enable(false);
     scheduler_active = 0;
     current_task_idx = -1;
-    frame->sp = shell_return_sp;
-    //    write_csr(mepc, (uint64_t)exit_user_mode_return);
-    write_csr(mepc, (uint64_t)(uintptr_t)exit_user_mode_return);
-    csr_set_return_mode(1); /* MPP=M: mret ведёт в M-mode Shell */
+
+    /* Контекст возврата собираем во ФРЕЙМЕ, а не в CSR:
+     * trap_vector после обработчика перезапишет mepc слотом 248.
+     * Печатаем до kmemset — иначе затрём фрейм вместе с логом. */
+    kmemset(frame, 0, sizeof(trap_frame_t));
+    frame->mepc = (uint64_t)(uintptr_t)exit_user_mode_return;
+    frame->sp = shell_return_sp; /* вершина 112-байтового фрейма enter_user_mode */
+
+    mmu_switch(mmu_kernel_satp());
+    csr_set_return_mode(1); /* у вас так MPP=M — см. примечание ниже */
     return frame;
 }
 
@@ -446,7 +515,7 @@ void run_user_mode_demo(void) {
     kprintf("[KERNEL] Опускаем процессор в U-mode (entry=0x%lx, user_sp=0x%lx)...\n", (uintptr_t)user_task, user_sp);
     pmp_configure_user((uintptr_t)user_stack, user_sp);
 
-    enter_user_mode((uintptr_t)user_task, user_sp);
+    enter_user_mode((uintptr_t)user_task, user_sp, mmu_kernel_satp());
 
     pmp_set_default_user_profile(); /* демо оставляет систему как нашла */
     kprintf("[KERNEL] Управление успешно возвращено в M-mode Shell!\n");
@@ -489,7 +558,7 @@ void run_pmp_violation_demo(void) {
     pmp_configure_user((uintptr_t)user_stack, user_sp); /* строгий профиль */
 
     kprintf("[KERNEL] Запускаем задачу-нарушитель U-mode со строгим PMP...\n");
-    enter_user_mode((uintptr_t)rogue_uart_task, user_sp);
+    enter_user_mode((uintptr_t)rogue_uart_task, user_sp, mmu_kernel_satp());
 
     /* Сюда попадаем двумя путями: rogue штатно вернулся через SYS_EXIT
      * либо был убит по PMP-фолту — оба идут через shell_return_sp. */
@@ -500,4 +569,13 @@ void run_pmp_violation_demo(void) {
     pmp_set_default_user_profile();
 
     kfree(user_stack);
+}
+
+/* Выделяет size байт и возвращает адрес, выровненный на страницу 4 КиБ.
+ * Исходный указатель kmalloc сохраняется в *raw_out для последующего kfree. */
+uint8_t* kmalloc_page(size_t size, uint8_t** raw_out) {
+    uint8_t* raw = kmalloc(size + 4096);
+    if (raw == NULL) return NULL;
+    *raw_out = raw;
+    return (uint8_t*)(((uintptr_t)raw + 4095) & ~4095UL);
 }

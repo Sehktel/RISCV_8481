@@ -54,8 +54,8 @@ void print_uptime(void) {
  * | mem           | Показать карту кучи (heap)                        |
  * | memtest       | Выполнить тест аллокатора памяти                  |
  * | usermode      | Запустить задачу в User Mode (U-mode + ecall)     |
- * | sched         | Проверка вытесняющей многозадачности              |
  * | pmptest       | Проверка аппаратная защита PMP                    |
+ * | multitask     | Проверка мультизадачности (по другому)            |
  * | exit, quit    | Завершение работы (poweroff)                      |
  *
  * Пустая строка молча игнорируется; неизвестная команда печатает ошибку.
@@ -76,7 +76,7 @@ void execute_command(const char* cmd) {
         kprintf("  mem          - Показать карту кучи (heap)\n");
         kprintf("  memtest      - Выполнить тест аллокатора памяти\n");
         kprintf("  usermode     - Запустить задачу в User Mode (U-mode + ecall)\n");
-        kprintf("  sched        - Проверка вытесняющей многозадачности\n");
+        kprintf("  multitask    - Проверка вытесняющей многозадачности\n");
         kprintf("  pmptest      - Проверка аппаратной защита PMP\n");
         kprintf("  exit, quit   - Завершение работы программы\n");
     } else if (kstrcmp(cmd, "info") == 0) {
@@ -101,15 +101,11 @@ void execute_command(const char* cmd) {
         heap_test();
     } else if (kstrcmp(cmd, "usermode") == 0) {
         run_user_mode_demo();
-    } else if (kstrcmp(cmd, "sched") == 0) {
-        run_scheduler_demo();
     } else if (kstrcmp(cmd, "pmptest") == 0) {
-
-        // kprintf("[PMP] text: 0x%x..0x%x | heap: 0x%x..0x%x | ustack: 0x%x\n",
-        //         (uintptr_t)kernel_text_start, (uintptr_t)kernel_text_end,
-        //         (uintptr_t)kernel_heap_start, (uintptr_t)kernel_heap_end,
-        //         (uintptr_t)ustack);
         run_pmp_violation_demo();
+
+    } else if (kstrcmp(cmd, "multitask") == 0 || kstrcmp(cmd, "mt") == 0) {
+        run_scheduler_demo();
     } else if (kstrlen(cmd) > 0) {
         kprintf("Ошибка: неизвестная команда '%s'. Введите 'help'\n", cmd);
     }
