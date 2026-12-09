@@ -31,13 +31,13 @@ void pmp_configure_user(uintptr_t ustack_base, uintptr_t ustack_top) {
     write_csr(pmpaddr5, ustack_top >> 2);
     write_csr(pmpaddr6, ((uintptr_t)kernel_ram_end - 1) >> 2);
 
-    uint64_t cfg = (PMP_CFG_A_TOR) |                     // entry0: низ закрыт
-                   ((PMP_CFG_R | PMP_CFG_X) << 8) |      // entry1: код
-                   ((PMP_CFG_A_TOR) << 16) |             // entry2: запрет ядра
-                   ((PMP_CFG_A_TOR | PMP_CFG_R) << 24) | // entry3: таблицы, только чтение
-                   ((PMP_CFG_A_TOR) << 32) |             // entry4: запрет до стека
-                   ((PMP_CFG_A_TOR | PMP_CFG_R | PMP_CFG_W) << 40) | // entry5: стек задачи
-                   ((PMP_CFG_A_TOR) << 48);                          // entry6: верх закрыт
+    uint64_t cfg = (PMP_CFG_A_TOR) |                                 /* entry0: низ закрыт */
+                   ((PMP_CFG_A_TOR | PMP_CFG_R | PMP_CFG_X) << 8) |  /* entry1: код R|X */
+                   ((PMP_CFG_A_TOR) << 16) |                         /* entry2: запрет ядра */
+                   ((PMP_CFG_A_TOR | PMP_CFG_R) << 24) |             /* entry3: таблицы R */
+                   ((PMP_CFG_A_TOR) << 32) |                         // entry4: запрет до стека
+                   ((PMP_CFG_A_TOR | PMP_CFG_R | PMP_CFG_W) << 40) | /* entry5: стек задачи */
+                   ((PMP_CFG_A_TOR) << 48);                          /* entry6: верх закрыт */
     write_csr(pmpcfg0, cfg);
 
     asm volatile("sfence.vma zero, zero" ::: "memory");

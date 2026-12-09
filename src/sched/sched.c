@@ -229,7 +229,7 @@ trap_frame_t* trap_handler(trap_frame_t* frame) {
 
         case SYS_PRINT_NUM: {
             kprintf("[U-MODE] task=%lu итерация %lu\n", (unsigned long)frame->a0, (unsigned long)frame->a1);
-            //kprintf("[PROC %lu] итерация %lu\n", (unsigned long)frame->a0, (unsigned long)frame->a1);
+            // kprintf("[PROC %lu] итерация %lu\n", (unsigned long)frame->a0, (unsigned long)frame->a1);
             frame->a0 = 0;
             break;
         }
