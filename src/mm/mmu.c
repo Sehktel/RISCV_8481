@@ -238,12 +238,21 @@ uint64_t mmu_satp_of(uint64_t* root) {
 //                      : "r"(satp)
 //                      : "memory");
 // }
-void mmu_switch(uint64_t new_satp) {
-    uint64_t prev = read_csr(satp); /* старое значение — до записи */
-    write_csr(satp, new_satp);
-    sfence_vma_all(); /* строго после записи satp */
 
-    kprintf("[SCHED] mmu_switch: satp 0x%lx -> 0x%lx\n", (unsigned long)prev, (unsigned long)new_satp);
+// void mmu_switch(uint64_t new_satp) {
+//     uint64_t prev = read_csr(satp); /* старое значение — до записи */
+//     write_csr(satp, new_satp);
+//     sfence_vma_all(); /* строго после записи satp */
+
+//     // kprintf("[SCHED] mmu_switch: satp 0x%lx -> 0x%lx\n", (unsigned long)prev, (unsigned long)new_satp);
+//     kprintf("[SCHED] mmu_switch (%s): satp 0x%lx -> 0x%lx\n",
+//             caller, (unsigned long)prev, (unsigned long)new_satp);
+// }
+void mmu_switch_dbg(uint64_t new_satp, const char* caller) {
+    uint64_t prev = read_csr(satp);
+    write_csr(satp, new_satp);
+    sfence_vma_all();
+    kprintf("[SCHED] mmu_switch (%s): satp 0x%lx -> 0x%lx\n", caller, (unsigned long)prev, (unsigned long)new_satp);
 }
 
 uint64_t mmu_kernel_satp(void) {

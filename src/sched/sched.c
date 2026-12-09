@@ -47,7 +47,13 @@ extern const uint8_t user_prog_end[];
 /* Регион этапа 2: L1[256], каноническая (знакорасширенная) форма VA */
 #define USTACK_VA 0xFFFFFFC000000000ULL
 
-typedef enum { TASK_UNUSED = 0, TASK_READY = 1, TASK_RUNNING = 2, TASK_EXITED = 3 } task_state_t;
+typedef enum {
+    TASK_UNUSED = 0,
+    TASK_READY = 1,
+    TASK_RUNNING = 2,
+    TASK_EXITED = 3, // Штатно завершилась своими силами
+    TASK_DEAD = 4    // Убита принудительно (помогли)
+} task_state_t;
 
 // Структура сохранённого контекста (должна строго соответствовать смещениям в trap_vector)
 typedef struct {
@@ -107,41 +113,63 @@ static uintptr_t shell_return_sp = 0;
 
 static void tasks_cleanup(void);
 static trap_frame_t* sched_return_to_shell(trap_frame_t* frame);
+
 static void user_task(void);
 
 static void rogue_uart_task(void);
 
 static uint8_t* kmalloc_page(size_t size, uint8_t** raw_out);
 
+trap_frame_t* schedule_next(trap_frame_t* current_frame);
+
 void sched_set_shell_return_sp(uint64_t sp) {
     shell_return_sp = sp;
 }
 
-/* Корректно снимает задачу с исполнения: слот покидает очередь,
- * таймер и планировщик гасятся, управление уходит в M-mode Shell. */
-static void kill_current_task(trap_frame_t* frame) {
-    if (current_task_idx >= 0) tasks[current_task_idx].state = TASK_EXITED;
-    current_task_idx = -1;
-    scheduler_active = 0;
-    timer_enable(false);
+// trap_frame_t* kill_current_task(trap_frame_t* frame) {
+//     if (current_task_idx >= 0) {
+//         tasks[current_task_idx].state = TASK_DEAD;
+//     }
+//     /* Возврат в shell — через ту же точку, что и в планировщике:
+//      * mepc/sp/MPP выставляет sched_return_to_shell, дублировать нельзя. */
+//     return sched_return_to_shell(frame);
+// }
 
-    frame->a0 = (uint64_t)-1;
-    if (shell_return_sp == 0) {
-        /* Сценарий «демо не успело инициализироваться» — корректного
-        пути назад нет, честно сообщаем и висим в M-mode */
-        kprintf("[SCHED] shell_return_sp не инициализирован — останов\n");
-        timer_enable(false);
-        for (;;)
-            asm volatile("wfi");
+trap_frame_t* kill_current_task(trap_frame_t* frame) {
+    if (current_task_idx >= 0) {
+        tasks[current_task_idx].state = TASK_DEAD; /* до возврата! */
     }
-    frame->sp = shell_return_sp; /* НЕ frame + sizeof(trap_frame_t) */
-    // frame->sp = (uintptr_t)frame + sizeof(trap_frame_t);
-    write_csr(mepc, (uint64_t)exit_user_mode_return);
-    mmu_switch(mmu_kernel_satp()); /* Гигиена: Shell всегда возвращается в
-                                      глобальное пространство, а не в таблицы
-                                      последнего убитого процесса */
-    csr_set_return_mode(1);
+    /* Не «в shell», а «к следующему исполнителю»: если есть другие
+     * READY-задачи — они получат квант; если нет — schedule_next сам
+     * сворачивает демо через sched_return_to_shell. */
+    return schedule_next(frame);
 }
+
+// /* Корректно снимает задачу с исполнения: слот покидает очередь,
+//  * таймер и планировщик гасятся, управление уходит в M-mode Shell. */
+// static void kill_current_task(trap_frame_t* frame) {
+//     if (current_task_idx >= 0) tasks[current_task_idx].state = TASK_EXITED;
+//     current_task_idx = -1;
+//     scheduler_active = 0;
+//     timer_enable(false);
+
+//     frame->a0 = (uint64_t)-1;
+//     if (shell_return_sp == 0) {
+//         /* Сценарий «демо не успело инициализироваться» — корректного
+//         пути назад нет, честно сообщаем и висим в M-mode */
+//         kprintf("[SCHED] shell_return_sp не инициализирован — останов\n");
+//         timer_enable(false);
+//         for (;;)
+//             asm volatile("wfi");
+//     }
+//     frame->sp = shell_return_sp; /* НЕ frame + sizeof(trap_frame_t) */
+//     // frame->sp = (uintptr_t)frame + sizeof(trap_frame_t);
+//     write_csr(mepc, (uint64_t)exit_user_mode_return);
+//     mmu_switch(mmu_kernel_satp()); /* Гигиена: Shell всегда возвращается в
+//                                       глобальное пространство, а не в таблицы
+//                                       последнего убитого процесса */
+//     csr_set_return_mode(1);
+// }
 /**
  * @brief Выбирает следующую готовую задачу по кругу (Round-Robin).
  */
@@ -239,17 +267,26 @@ trap_frame_t* trap_handler(trap_frame_t* frame) {
         //     break;
         // }
         case SYS_PRINT_NUM: {
+            kprintf("[U-MODE] task=%lu итерация %lu\n", (unsigned long)frame->a0, (unsigned long)frame->a1);
             kprintf("[PROC %lu] итерация %lu\n", (unsigned long)frame->a0, (unsigned long)frame->a1);
             frame->a0 = 0;
             break;
         }
 
+            // case SYS_EXIT: {
+            //     uint64_t exit_code = frame->a0;
+            //     kprintf("[KERNEL] Процесс U-mode завершился через SYS_EXIT (код: %lu)\n", exit_code);
+            //     kill_current_task(frame);
+            //     return frame;
+            // }
+
         case SYS_EXIT: {
             uint64_t exit_code = frame->a0;
             kprintf("[KERNEL] Процесс U-mode завершился через SYS_EXIT (код: %lu)\n", exit_code);
             kill_current_task(frame);
-            return frame;
+            return schedule_next(frame); // Планировщик выберет следующий контекст (shell)
         }
+
         default:
             kprintf("[SECURITY] Неизвестный syscall %lu из U-mode (mepc=0x%lx)\n", sys_num, mepc);
             frame->a0 = (uint64_t)-1;
