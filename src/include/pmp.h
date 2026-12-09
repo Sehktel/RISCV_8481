@@ -4,11 +4,11 @@
 #include "types.h"
 
 /* ── Биты поля pmpcfg ────────────────────────────────────────────────── */
-#define PMP_CFG_R     (1u << 0)
-#define PMP_CFG_W     (1u << 1)
-#define PMP_CFG_X     (1u << 2)
-#define PMP_CFG_A_TOR (1u << 3)  /* A[4:3] = 01 — граница TOP (адрес-вершина диапазона) */
-#define PMP_CFG_L     (1u << 7)  /* НЕ ставим: ограничиваем только U-mode */
+#define PMP_CFG_R (1ULL << 0)
+#define PMP_CFG_W (1ULL << 1)
+#define PMP_CFG_X (1ULL << 2)
+#define PMP_CFG_A_TOR (1ULL << 3) /* A[4:3] = 01 — граница TOP (адрес-вершина диапазона) */
+#define PMP_CFG_L (1ULL << 7)     /* НЕ ставим: ограничиваем только U-mode */
 
 void pmp_configure_user(uintptr_t ustack_base, uintptr_t ustack_top);
 
