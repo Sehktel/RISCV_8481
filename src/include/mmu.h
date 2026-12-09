@@ -15,7 +15,7 @@
 #define PTE_D (1ULL << 7) /* Dirty     — обязателен для записи, иначе Store Fault */
 /* Sv39: PPN в PTE занимает биты 63:10.
  * PA2PTE: pa >> 12 << 10. PTE2PA: pte >> 10 << 12. */
-#define PA2PTE(pa)  ((((uint64_t)(pa)) >> 12) << 10)
+#define PA2PTE(pa) ((((uint64_t)(pa)) >> 12) << 10)
 #define PTE2PA(pte) ((((uint64_t)(pte)) >> 10) << 12)
 
 /* satp: MODE=8 (Sv39) в битах 63:60, PPN корня в битах 43:0.

@@ -20,4 +20,12 @@
 void csr_enable_interrupts(void);
 void csr_set_return_mode(int machine_mode);
 
+/* Полный сброс TLB текущего hart'а: все ASID, все VA.
+ * Аргументы zero, zero означают «без фильтра» — чистим всё.
+ * "memory" запрещает компилятору переставлять обращения к памяти
+ * через барьер — записи PTE обязаны остаться до sfence.vma. */
+static inline void sfence_vma_all(void) {
+    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+}
+
 #endif /* CSR_H */

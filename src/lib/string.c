@@ -50,15 +50,21 @@ void* kmemset(void* dst, int c, size_t n) {
 
     uint64_t* w = (uint64_t*)p;
     size_t words = n / 8;
-    while (words >= 4) {          /* разворот: 4 слова за итерацию */
-        w[0] = word; w[1] = word; w[2] = word; w[3] = word;
-        w += 4; words -= 4;
+    while (words >= 4) { /* разворот: 4 слова за итерацию */
+        w[0] = word;
+        w[1] = word;
+        w[2] = word;
+        w[3] = word;
+        w += 4;
+        words -= 4;
     }
-    while (words--) *w++ = word;
+    while (words--)
+        *w++ = word;
 
     /* tail: остаток байтами */
     p = (uint8_t*)w;
-    for (size_t i = 0; i < n % 8; i++) p[i] = (uint8_t)c;
+    for (size_t i = 0; i < n % 8; i++)
+        p[i] = (uint8_t)c;
 
     return dst;
 }
@@ -70,7 +76,6 @@ void* kmemset(void* dst, int c, size_t n) {
 //     }
 //     return dst;
 // }
-
 
 // void* kmemset(void* dst, int c, size_t n) {
 //     unsigned char* p = (unsigned char*)dst;

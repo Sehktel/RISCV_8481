@@ -11,7 +11,6 @@ __attribute__((section(".pgtables"), aligned(4096))) static uint64_t l2_user[512
 
 static void pt_free_tree(uint64_t* table, int level);
 
-
 static uint64_t* pt_free_head = NULL; /* голова списка свободных таблиц */
 
 /* Физический адрес из значения линкер-символа: у нас identity, адрес == PA */
@@ -34,7 +33,7 @@ void mmu_init(void) {
 
     /* L1[256]: VA 0x4000000000 — каталог L2 под пользовательский регион этапа 2.
      * Пока каталог пуст: вся пользовательская память создаётся постранично. */
-    //l1_root[256] = ((((uint64_t)(uintptr_t)l2_user) >> 12) << PTE_PPN_SHIFT) | PTE_V;
+    // l1_root[256] = ((((uint64_t)(uintptr_t)l2_user) >> 12) << PTE_PPN_SHIFT) | PTE_V;
     l1_root[256] = MAKE_PTE((uintptr_t)l2_user, PTE_V);
 
     kprintf("[MMU] Sv39 инициализирован: L1@0x%x, L2@0x%x, identity 1GiB @0x80000000\n", (uintptr_t)l1_root,
@@ -88,8 +87,7 @@ static uint64_t* pt_alloc(void) {
         t[i] = 0; /* заодно стирает служебный t[0] от free-list */
     }
 
-    kprintf("[PT] alloc -> 0x%lx (used=%lu, head=0x%lx)\n",
-            (unsigned long)t, (unsigned long)pt_pool_used,
+    kprintf("[PT] alloc -> 0x%lx (used=%lu, head=0x%lx)\n", (unsigned long)t, (unsigned long)pt_pool_used,
             (unsigned long)pt_free_head);
     return t;
 }
@@ -122,18 +120,16 @@ static void pt_free(uint64_t* t) {
 
     /* Guard: посторонний указатель = ошибка вызывающего кода,
      * а не безобидный отказ. Останавливаемся до порчи памяти. */
-    if ((uintptr_t)t < (uintptr_t)pt_pool[0] ||
-        (uintptr_t)t >= (uintptr_t)pt_pool[0] + PT_POOL_PAGES * 0x1000UL) {
-        kprintf("[MMU][BUG] pt_free: посторонний указатель 0x%lx\n",
-                (unsigned long)t);
-        while (1); /* точка останова для GDB; в финале — kpanic */
+    if ((uintptr_t)t < (uintptr_t)pt_pool[0] || (uintptr_t)t >= (uintptr_t)pt_pool[0] + PT_POOL_PAGES * 0x1000UL) {
+        kprintf("[MMU][BUG] pt_free: посторонний указатель 0x%lx\n", (unsigned long)t);
+        while (1)
+            ; /* точка останова для GDB; в финале — kpanic */
     }
 
     t[0] = (uint64_t)pt_free_head; /* свободная таблица помнит следующую */
     pt_free_head = t;
 
-    kprintf("[PT] free <- 0x%lx (head=0x%lx)\n",
-            (unsigned long)t, (unsigned long)pt_free_head);
+    kprintf("[PT] free <- 0x%lx (head=0x%lx)\n", (unsigned long)t, (unsigned long)pt_free_head);
 }
 
 // static void pt_free(uint64_t* t) {
@@ -191,8 +187,7 @@ bool mmu_map_page(uint64_t* root, uintptr_t va, uintptr_t pa, uint64_t flags) {
     uint64_t pte = MAKE_PTE(pa, flags | PTE_V | PTE_A);
     l3[(va >> 12) & 0x1FF] = pte;
 
-    kprintf("[MMU] map VA 0x%lx -> PA 0x%lx, PTE 0x%lx\n",
-            (unsigned long)va, (unsigned long)pa, (unsigned long)pte);
+    kprintf("[MMU] map VA 0x%lx -> PA 0x%lx, PTE 0x%lx\n", (unsigned long)va, (unsigned long)pa, (unsigned long)pte);
 
     return true;
 }
@@ -221,7 +216,6 @@ bool mmu_map_page(uint64_t* root, uintptr_t va, uintptr_t pa, uint64_t flags) {
 //     /* Уровень 3: лист 4 КиБ. A ставим сразу — SADT железо не выставит. */
 //     l3[(va >> 12) & 0x1FF] = MAKE_PTE(pa, flags | PTE_V | PTE_A);
 
-
 //     uint64_t pte = MAKE_PTE(pa, flags | PTE_V | PTE_A);
 //     l3[(va >> 12) & 0x1FF] = pte;
 //     kprintf("[MMU] map VA 0x%lx -> PA 0x%lx, PTE 0x%lx\n", (unsigned long)va, (unsigned long)pa, (unsigned long)pte);
@@ -236,13 +230,20 @@ uint64_t mmu_satp_of(uint64_t* root) {
     return SATP_MODE_SV39 | (((uint64_t)(uintptr_t)root) >> SATP_PPN_SHIFT);
 }
 
-void mmu_switch(uint64_t satp) {
-    /* Флаш ПОСЛЕ записи satp, ДО первого fetch в новом пространстве. */
-    __asm__ volatile("csrw satp, %0\n"
-                     "sfence.vma zero, zero"
-                     :
-                     : "r"(satp)
-                     : "memory");
+// void mmu_switch(uint64_t satp) {
+//     /* Флаш ПОСЛЕ записи satp, ДО первого fetch в новом пространстве. */
+//     __asm__ volatile("csrw satp, %0\n"
+//                      "sfence.vma zero, zero"
+//                      :
+//                      : "r"(satp)
+//                      : "memory");
+// }
+void mmu_switch(uint64_t new_satp) {
+    uint64_t prev = read_csr(satp); /* старое значение — до записи */
+    write_csr(satp, new_satp);
+    sfence_vma_all(); /* строго после записи satp */
+
+    kprintf("[SCHED] mmu_switch: satp 0x%lx -> 0x%lx\n", (unsigned long)prev, (unsigned long)new_satp);
 }
 
 uint64_t mmu_kernel_satp(void) {
@@ -250,8 +251,6 @@ uint64_t mmu_kernel_satp(void) {
      * usermode/pmptest (их код и стек живут по PA), им же возвращаемся в Shell. */
     return mmu_satp_of(l1_root);
 }
-
-
 
 /* Возвращает таблицу и всех её потомков в пул.
  * level: 0 = корень (L2-каталог), 1 = промежуточный, 2 = лист с PTE-листьями. */
@@ -271,7 +270,6 @@ void mmu_destroy_aspace(uint64_t* root) {
     if (root == NULL) return;
     pt_free_tree(root, 0);
 }
-
 
 // void mmu_destroy_aspace(uint64_t* root) {
 //     if (root == NULL) return;
