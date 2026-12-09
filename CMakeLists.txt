@@ -19,7 +19,15 @@ set(ARCH_FLAGS
     -ffreestanding
     -nostdlib)
 
-add_compile_options(${ARCH_FLAGS} -O2 -g -Wall -Wextra -Werror)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+set(CMAKE_C_FLAGS_DEBUG   "-Og -g")
+set(CMAKE_C_FLAGS_RELEASE "-O2 -g")
+
+add_compile_options(${ARCH_FLAGS} -Wall -Wextra -Werror)   # без -O здесь
+
 add_link_options(${ARCH_FLAGS}
     -T ${CMAKE_SOURCE_DIR}/src/linker.ld
     -Wl,-Map=${CMAKE_BINARY_DIR}/kernel.map)

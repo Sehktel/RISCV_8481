@@ -2,32 +2,70 @@
 #include "console.h"
 #include "mm.h"
 #include "types.h"
+#include "string.h" /* kmemset */
 
 static block_header_t* heap_head = NULL;
 
 static uintptr_t heap_bounds_start = 0;
 static uintptr_t heap_bounds_end = 0;
 
-/**
- * @brief Инициализирует кучу: создаёт один большой свободный блок.
- *
- * Берёт границы кучи из символов компоновщика @c kernel_heap_start и
- * @c kernel_heap_end, выравнивает их по 16 байт и превращает всю область
- * в единственный свободный блок.
- *
- * @warning Функцию нужно вызвать один раз до любого kmalloc/kfree.
- *          При слишком маленькой области (меньше одного заголовка)
- *          куча остаётся неинициализированной (heap_head == NULL),
- *          и kmalloc будет возвращать NULL.
- */
-void heap_init(void) {
+/* kmemset пишет 8-байтовыми словами: если payload начинается с адреса,
+ * некратного 8, word-запись выйдет за границу блока. Гарантия держится
+ * на двух ногах: размер заголовка кратен 8 + начало кучи выровнено на 16. */
+_Static_assert(sizeof(block_header_t) % 8 == 0,
+    "block_header_t: размер должен быть кратен 8 для word-записи kmemset");
+
+_Static_assert(_Alignof(block_header_t) <= 16,
+    "block_header_t: выравнивание структуры не должно превышать выравнивание кучи");
+
+
+// static void heap_poison_range(uint8_t* raw, size_t size);
+
+// /**
+//  * @brief Инициализирует кучу: создаёт один большой свободный блок.
+//  *
+//  * Берёт границы кучи из символов компоновщика @c kernel_heap_start и
+//  * @c kernel_heap_end, выравнивает их по 16 байт и превращает всю область
+//  * в единственный свободный блок.
+//  *
+//  * @warning Функцию нужно вызвать один раз до любого kmalloc/kfree.
+//  *          При слишком маленькой области (меньше одного заголовка)
+//  *          куча остаётся неинициализированной (heap_head == NULL),
+//  *          и kmalloc будет возвращать NULL.
+//  */
+// void heap_init(void) {
+//     heap_bounds_start = ALIGN16((uintptr_t)kernel_heap_start);
+//     heap_bounds_end = (uintptr_t)kernel_heap_end & ~((uintptr_t)15);
+
+//     kprintf("[HEAP] init: 0x%x..0x%x (%u байт)\n", heap_bounds_start, heap_bounds_end,
+//             (unsigned)(heap_bounds_end - heap_bounds_start)); /* временная диагностика */
+
+//     if (heap_bounds_end <= heap_bounds_start + sizeof(block_header_t)) {
+//         heap_head = NULL;
+//         return;
+//     }
+
+//     heap_head = (block_header_t*)heap_bounds_start;
+//     heap_head->magic = HEAP_MAGIC_FREE;
+//     heap_head->size = (size_t)(heap_bounds_end - heap_bounds_start - sizeof(block_header_t));
+//     heap_head->is_free = 1;
+//     heap_head->next = NULL;
+//     // Отравляем весь payload, чтобы инвариант "свободное = 0xA5"
+//     // выполнялся с самого начала
+//     uint8_t* raw = (uint8_t*)heap_head + sizeof(block_header_t);
+//     for (size_t i = 0; i < heap_head->size; i++)
+//         raw[i] = HEAP_POISON_BYTE;
+// }
+
+void heap_init(void){
     heap_bounds_start = ALIGN16((uintptr_t)kernel_heap_start);
     heap_bounds_end = (uintptr_t)kernel_heap_end & ~((uintptr_t)15);
 
-    kprintf("[HEAP] init: 0x%x..0x%x (%u байт)\n", heap_bounds_start, heap_bounds_end,
-            (unsigned)(heap_bounds_end - heap_bounds_start)); /* временная диагностика */
+    kprintf("[HEAP] init: 0x%lx..0x%lx (%lu байт)\n",
+            heap_bounds_start, heap_bounds_end,
+            (unsigned long)(heap_bounds_end - heap_bounds_start));
 
-    if (heap_bounds_end <= heap_bounds_start + sizeof(block_header_t)) {
+            if (heap_bounds_end <= heap_bounds_start + sizeof(block_header_t)) {
         heap_head = NULL;
         return;
     }
@@ -37,11 +75,10 @@ void heap_init(void) {
     heap_head->size = (size_t)(heap_bounds_end - heap_bounds_start - sizeof(block_header_t));
     heap_head->is_free = 1;
     heap_head->next = NULL;
-    // Отравляем весь payload, чтобы инвариант "свободное = 0xA5"
-    // выполнялся с самого начала
+
     uint8_t* raw = (uint8_t*)heap_head + sizeof(block_header_t);
-    for (size_t i = 0; i < heap_head->size; i++)
-        raw[i] = HEAP_POISON_BYTE;
+    kmemset(raw, HEAP_POISON_BYTE, heap_head->size);
+
 }
 
 /**
@@ -279,3 +316,29 @@ void kfree(void* ptr) {
         prev->next = blk_next;
     }
 }
+
+
+
+// static void heap_poison_range(uint8_t* raw, size_t size) {
+//     const uint64_t word = 0x0101010101010101UL * HEAP_POISON_BYTE;
+
+//     /* head: выровнять до 8, если начало не выровнено */
+//     while (size && ((uintptr_t)raw & 7)) {
+//         *raw++ = HEAP_POISON_BYTE;
+//         size--;
+//     }
+
+//     uint64_t* w = (uint64_t*)raw;
+//     size_t words = size / 8;
+//     /* разворот: 4 слова за итерацию */
+//     while (words >= 4) {
+//         w[0] = word; w[1] = word; w[2] = word; w[3] = word;
+//         w += 4;
+//         words -= 4;
+//     }
+//     while (words--) *w++ = word;
+
+//     /* tail: добить байтами */
+//     uint8_t* tail = (uint8_t*)w;
+//     for (size_t i = 0; i < size % 8; i++) tail[i] = HEAP_POISON_BYTE;
+// }

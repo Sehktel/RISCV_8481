@@ -37,13 +37,39 @@ size_t kstrlen(const char* s) {
  * @param n Количество байт для заполнения.
  * @return Указатель на область памяти.
  */
+// Быстрый вариант kmemset с выравниванием на 8 байт и разворотом по 4 слова за итерацию.
 void* kmemset(void* dst, int c, size_t n) {
+    const uint64_t word = 0x0101010101010101UL * (uint8_t)c;
     uint8_t* p = (uint8_t*)dst;
-    while (n--) {
+
+    /* head: добиваемся выравнивания на 8, если нужно */
+    while (n && ((uintptr_t)p & 7)) {
         *p++ = (uint8_t)c;
+        n--;
     }
+
+    uint64_t* w = (uint64_t*)p;
+    size_t words = n / 8;
+    while (words >= 4) {          /* разворот: 4 слова за итерацию */
+        w[0] = word; w[1] = word; w[2] = word; w[3] = word;
+        w += 4; words -= 4;
+    }
+    while (words--) *w++ = word;
+
+    /* tail: остаток байтами */
+    p = (uint8_t*)w;
+    for (size_t i = 0; i < n % 8; i++) p[i] = (uint8_t)c;
+
     return dst;
 }
+
+// void* kmemset(void* dst, int c, size_t n) {
+//     uint8_t* p = (uint8_t*)dst;
+//     while (n--) {
+//         *p++ = (uint8_t)c;
+//     }
+//     return dst;
+// }
 
 
 // void* kmemset(void* dst, int c, size_t n) {

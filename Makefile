@@ -45,8 +45,9 @@ GITLEAKS_ARGS = --source . --config .gitleaks.toml --platform gitea --verbose --
 		secrets     docker-secrets \
 		docs        docker-docs \
 		test-mmu    test-smoke \
+		debug       docker-debug \
 		ci-verify \
-		run debug gdb
+		run gdb
 
 # Базовый конвейер: чистая сборка в контейнере и запуск в QEMU
 all: docker-clear build run
@@ -57,7 +58,7 @@ all: docker-clear build run
 
 ## Сборка ядра (CMake + кросс-тулчейн RISC-V)
 build:
-	$(DOCKER_RUN) sh -c "cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/riscv64-toolchain.cmake . && cmake --build build"
+	$(DOCKER_RUN) sh -c "cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/riscv64-toolchain.cmake . && cmake --build build"
 
 ## Проверка стиля кода (clang-format, только проверка)
 style:
@@ -160,6 +161,7 @@ docker-clear: clean
 docker-tidy: tidy
 docker-secrets: secrets
 docker-docs: docs
+docker-debug: debug
 
 # ==============================================================================
 # 3. ГЕНЕРАЦИЯ ДОКУМЕНТАЦИИ
@@ -189,6 +191,8 @@ run:
 
 ## Запуск QEMU в режиме ожидания GDB (порт 1234)
 debug:
+	$(DOCKER_RUN) sh -c "cmake -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TOOLCHAIN_FILE=cmake/riscv64-toolchain.cmake . && cmake --build build"
+
 	@echo "========================================================="
 	@echo "QEMU ожидает GDB на порту 1234. Откройте новый терминал и выполните: make gdb"
 	@echo "========================================================="

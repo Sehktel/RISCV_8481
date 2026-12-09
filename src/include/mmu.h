@@ -13,7 +13,18 @@
 #define PTE_G (1ULL << 5) /* Глобальная */
 #define PTE_A (1ULL << 6) /* Accessed  — обязателен: без SADT железо не ставит само */
 #define PTE_D (1ULL << 7) /* Dirty     — обязателен для записи, иначе Store Fault */
+/* Sv39: PPN в PTE занимает биты 63:10.
+ * PA2PTE: pa >> 12 << 10. PTE2PA: pte >> 10 << 12. */
+#define PA2PTE(pa)  ((((uint64_t)(pa)) >> 12) << 10)
+#define PTE2PA(pte) ((((uint64_t)(pte)) >> 10) << 12)
 
+/* satp: MODE=8 (Sv39) в битах 63:60, PPN корня в битах 43:0.
+ * SATP_PPN_SHIFT = 12 — сдвиг PA для satp, не путать с << 10 внутри PTE. */
+#define SATP_MODE_SV39 (8ULL << 60)
+#define SATP_PPN_SHIFT 12
+
+/* PTE = физический адрес в форме PPN + флаги */
+#define MAKE_PTE(pa, fl) (PA2PTE(pa) | (fl))
 
 /**
  * @brief Инициализирует таблицы страниц Sv39 (этап 1: identity-мегапейдж).
@@ -52,5 +63,8 @@ void mmu_switch(uint64_t satp);
 /** @brief satp глобального ядра (identity-корень l1_root): куда возвращаться
  *  после завершения процессов и что использовать демо без своих таблиц. */
 uint64_t mmu_kernel_satp(void);
+
+/** @brief Уничтожает адресное пространство: возвращает все таблицы в пул. */
+void mmu_destroy_aspace(uint64_t* root);
 
 #endif /* MMU_H */

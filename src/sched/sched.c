@@ -88,6 +88,7 @@ typedef struct {
 typedef struct {
     int id;
     task_state_t state;
+    uint64_t* root;   /* PA корневой таблицы — владелец освобождения пула */
     uint64_t satp; // Контекст памяти задачи (Sv39), подменяется при переключении
     uint64_t mepc;   // Сохранённый счётчик команд потока
     uint8_t* kstack; // Выделенный в куче стек ядра (на вершине лежит trap_frame_t)
@@ -269,11 +270,20 @@ trap_frame_t* trap_handler(trap_frame_t* frame) {
             fault_type = "Load Access Fault (Чтение запрещённой области)";
         } else if (mcause == CAUSE_STORE_ACCESS_FAULT) {
             fault_type = "Store/AMO Access Fault (Запись в защищённую область / MMIO)";
+
         }
 
         kprintf("\n[SECURITY] PMP Violation! %s\n", fault_type);
         kprintf("[SECURITY] mcause=%lu | mepc=0x%lx | mtval=0x%lx — процесс принудительно завершён!\n", mcause, mepc,
                 mtval);
+
+        uint64_t mstatus = read_csr(mstatus);
+        kprintf("[SECURITY] mstatus=%lx (MPRV=%lu, MPP=%lu) satp=%lx mscratch=%lx\n",
+            mstatus,
+            (mstatus >> 17) & 1,   /* MPRV */
+            (mstatus >> 11) & 3,   /* MPP: 00=U, 01=S, 11=M */
+            read_csr(satp),
+            read_csr(mscratch));
 
         kill_current_task(frame);
         return frame;
@@ -350,10 +360,16 @@ static void tasks_cleanup(void) {
     for (int i = 0; i < MAX_TASKS; i++) {
         if (tasks[i].state == TASK_UNUSED) continue;
 
-        if (tasks[i].kstack)     kfree(tasks[i].kstack);
-        if (tasks[i].ucode_raw)  kfree(tasks[i].ucode_raw);
-        if (tasks[i].ustack_raw) kfree(tasks[i].ustack_raw);
+        /* Порядок важен: сначала адресное пространство (пул таблиц),
+         * потом страницы из heap — и каждое освобождение ровно один раз. */
+        if (tasks[i].root)
+            mmu_destroy_aspace(tasks[i].root);
 
+        kfree(tasks[i].kstack);
+        kfree(tasks[i].ucode_raw);
+        kfree(tasks[i].ustack_raw);
+
+        tasks[i].root       = NULL;
         tasks[i].kstack     = NULL;
         tasks[i].ustack     = NULL;
         tasks[i].ucode_raw  = NULL;
@@ -441,23 +457,24 @@ bool task_create(int slot) {
         kfree(kstack);
         kfree(code_raw);
         kfree(ustack_raw);
-        return false; /* пул не откатываем: bump-аллокатор, лимит честный */
+        mmu_destroy_aspace(root); /* откатываем и пул таблиц */
+        return false;
     }
 
     /* Начальный trap_frame_t на вершине kstack */
     trap_frame_t* frame = (trap_frame_t*)(kstack + STACK_SIZE - sizeof(trap_frame_t));
+    // kmemset(frame, 0, sizeof(trap_frame_t));
+    // frame->mepc = (uint64_t)user_prog_start;              /* VA == PA, identity-линковка */
+    // frame->sp   = (uint64_t)(USTACK_VA + STACK_SIZE - 8); /* VA, канонический регион */
     kmemset(frame, 0, sizeof(trap_frame_t));
-    frame->mepc = (uint64_t)user_prog_start;   /* VA/PA — с вашей identity-линковкой одно и то же */
-    frame->sp   = (uint64_t)(ustack + STACK_SIZE - 8);  /* вершина со слотом id */
-    /* id лежит на вершине ustack — пролог его прочитает сам */
-    // uint8_t* raw = (uint8_t*)frame;
-    // for (size_t i = 0; i < sizeof(trap_frame_t); i++)
-    //     raw[i] = 0;
+    frame->mepc = 0x1000UL;                    /* VA точки входа в АДРЕСНОМ ПРОСТРАНСТВЕ процесса */
+    frame->sp   = (uint64_t)(USTACK_VA + STACK_SIZE - 8);
 
     tasks[slot].id = slot + 1;
     tasks[slot].state = TASK_READY;
     tasks[slot].mepc = 0x1000UL; /* общий VA — все процессы стартуют здесь */
     tasks[slot].satp = mmu_satp_of(root);
+    tasks[slot].root = root;
     tasks[slot].kstack = kstack;
     tasks[slot].ustack = ustack; /* VA-публикация больше не нужна, но поле живёт */
     tasks[slot].ustack_raw = ustack_raw;
@@ -483,20 +500,20 @@ void sched_clear_current_task(void) {
     current_task_idx = -1;
 }
 
-/* Завершает демо: направляет возврат из ловушки в точку выхода в M-mode
- * Shell (exit_user_mode_return), гасит таймер и планировщик. Вызывается,
- * когда демо исчерпано — но ни одна задача при этом не «убивается». */
 static trap_frame_t* sched_return_to_shell(trap_frame_t* frame) {
     timer_enable(false);
     scheduler_active = 0;
     current_task_idx = -1;
-    frame->sp = shell_return_sp;
-    //    write_csr(mepc, (uint64_t)exit_user_mode_return);
-    write_csr(mepc, (uint64_t)(uintptr_t)exit_user_mode_return);
-    mmu_switch(mmu_kernel_satp()); /* Гигиена: Shell всегда возвращается в
-                                      глобальное пространство, а не в таблицы
-                                      последнего убитого процесса */
-    csr_set_return_mode(1);        /* MPP=M: mret ведёт в M-mode Shell */
+
+    /* Контекст возврата собираем во ФРЕЙМЕ, а не в CSR:
+     * trap_vector после обработчика перезапишет mepc слотом 248.
+     * Печатаем до kmemset — иначе затрём фрейм вместе с логом. */
+    kmemset(frame, 0, sizeof(trap_frame_t));
+    frame->mepc = (uint64_t)(uintptr_t)exit_user_mode_return;
+    frame->sp   = shell_return_sp;   /* вершина 112-байтового фрейма enter_user_mode */
+
+    mmu_switch(mmu_kernel_satp());
+    csr_set_return_mode(1);          /* у вас так MPP=M — см. примечание ниже */
     return frame;
 }
 
