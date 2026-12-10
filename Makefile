@@ -213,8 +213,9 @@ size:
 
 sign:
 	@echo "$$SIGN_KEY" > /tmp/sign.key && chmod 600 /tmp/sign.key
-	@openssl dgst -sign /tmp/sign.key -out bin/kernel.bin.sig bin/kernel.bin
-	@openssl dgst -sha256 bin/kernel.bin | awk '{print $$2}' > bin/kernel.bin.sha256
+	@openssl pkeyutl -sign -rawin -in bin/kernel.bin -inkey /tmp/sign.key -out bin/kernel.bin.sig
 	@rm /tmp/sign.key
-	@openssl dgst -verify pub/kernel_sign.pub -signature bin/kernel.bin.sig bin/kernel.bin \
+	@openssl pkeyutl -verify -rawin -in bin/kernel.bin -sigfile bin/kernel.bin.sig -pubin -inkey pub/kernel_sign.pub
+	@openssl dgst -sha256 bin/kernel.bin | awk '{print $$2}' > bin/kernel.bin.sha256
+	@echo "[SIGN] Подпись валидна"
 		&& echo "[SIGN] Подпись валидна"
