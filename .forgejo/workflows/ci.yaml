@@ -24,9 +24,6 @@ jobs:
       - name: Code Style Gate (clang-format)
         run: make style
 
-      - name: Size gate (Check kernel size limits)
-        run: make size
-
       - name: First-Line SAST & Memory Leak Audit (Cppcheck)
         run: make sast
 
@@ -37,6 +34,9 @@ jobs:
         run: |
           make build
           ls -lh bin/kernel.elf bin/kernel.bin
+
+      - name: Size gate (Check kernel size limits)
+        run: make size
 
       - name: Headless smoke test (kernel contract)
         run: make ci-verify
