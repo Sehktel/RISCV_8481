@@ -47,7 +47,9 @@ GITLEAKS_ARGS = --source . --config .gitleaks.toml --platform gitea --verbose --
 		test-mmu    test-smoke \
 		debug       docker-debug \
 		ci-verify \
-		run gdb
+		run gdb \
+		check-size  size\
+		sign
 
 # Базовый конвейер: чистая сборка в контейнере и запуск в QEMU
 all: docker-clear build run
@@ -201,3 +203,18 @@ debug:
 ## Подключение gdb-multiarch к запущенному QEMU
 gdb:
 	gdb-multiarch -ex "target remote localhost:1234" bin/kernel.elf
+
+check-size: size
+
+size:
+	@echo "Размеры секций ELF:"
+	@size bin/kernel.elf
+	sh -c "python3 .infrastructure/scripts/size_gate.py build/kernel.elf"
+
+sign:
+	@echo "$$SIGN_KEY" > /tmp/sign.key && chmod 600 /tmp/sign.key
+	@openssl dgst -sign /tmp/sign.key -out bin/kernel.bin.sig bin/kernel.bin
+	@openssl dgst -sha256 bin/kernel.bin | awk '{print $$2}' > bin/kernel.bin.sha256
+	@rm /tmp/sign.key
+	@openssl dgst -verify pub/kernel_sign.pub -signature bin/kernel.bin.sig bin/kernel.bin \
+		&& echo "[SIGN] Подпись валидна"

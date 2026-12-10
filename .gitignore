@@ -72,3 +72,4 @@ CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
 .env
+tmp/

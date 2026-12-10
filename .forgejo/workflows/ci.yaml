@@ -24,6 +24,9 @@ jobs:
       - name: Code Style Gate (clang-format)
         run: make style
 
+      - name: Size gate (Check kernel size limits)
+        run: make size
+
       - name: First-Line SAST & Memory Leak Audit (Cppcheck)
         run: make sast
 
@@ -40,6 +43,24 @@ jobs:
 
       - name: Headless boot test (MMU validation)
         run: make test-mmu
+
+      - name: Sign kernel
+        env:
+          SIGN_KEY: ${{ secrets.KERNEL_SIGN_KEY }}
+        run: make sign
+
+      - name: Verify signature tamper-resistance
+        run: |
+          cp bin/kernel.bin.sig bin/kernel.bin.sig.bak
+          echo X >> bin/kernel.bin
+          if openssl dgst -verify pub/kernel_sign.pub -signature bin/kernel.bin.sig bin/kernel.bin 2>/dev/null; then
+            echo "Подпись прошла на испорченном бинарнике — комплаенс провален"; exit 1
+          fi
+          echo "[SIGN] Tamper test passed: отвергнут, как и ожидалось"
+          mv bin/kernel.bin.sig.bak bin/kernel.bin.sig
+          git checkout -- bin/kernel.bin
+          echo "[SIGN] Tamper test passed"
+
 
       # Выгрузка артефакта без actions/upload-artifact (без node-контейнера):
       # Forgejo Generic Packages API, работает на чистом curl.
