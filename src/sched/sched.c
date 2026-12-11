@@ -255,8 +255,7 @@ trap_frame_t* trap_handler(trap_frame_t* frame) {
         case SYS_EXIT: {
             uint64_t exit_code = frame->a0;
             kprintf("[KERNEL] Процесс U-mode завершился через SYS_EXIT (код: %lu)\n", exit_code);
-            kill_current_task(frame);
-            return schedule_next(frame); // Планировщик выберет следующий контекст (shell)
+            return kill_current_task(frame);
         }
 
         default:
