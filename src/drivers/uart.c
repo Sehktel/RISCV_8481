@@ -1,6 +1,5 @@
 #include "uart.h"
 #include "types.h"
-#include <stdarg.h>
 
 /**
  * @brief Записывает байт в регистр UART по смещению от базового адреса.
@@ -32,8 +31,7 @@ uart_err_t uart_init(uint32_t baudrate, uart_databits_t data_bits, uart_parity_t
         return UART_ERR_INVALID_PARAM;
     }
 
-    // Округление до ближайшего целого делителя и защита от переполнения 16 бит
-    uint32_t divisor = (UART_CLOCK_HZ + (8 * baudrate)) / (16 * baudrate);
+    uint64_t divisor = ((uint64_t)UART_CLOCK_HZ + (8ULL * baudrate)) / (16ULL * baudrate);
     if (divisor == 0 || divisor > 0xFFFF) {
         return UART_ERR_INVALID_BAUD;
     }
@@ -75,7 +73,7 @@ char uart_getc(void) {
     while ((UART0_LSR & LSR_DR) == 0) // БЕЗ звёздочки
         ;
     // Возвращаем считанный символ из регистра данных ( «чтение из RBR (тот же адрес, что THR на запись))
-    return (char)UART0_THR;
+    return (char)UART0_RBR;
 }
 
 /**

@@ -11,6 +11,9 @@
 #define UART0_THR (*(volatile uint8_t*)(UART0_BASE + 0x00))
 /// Регистр статуса линии (бит 0 — Data Ready, бит 5 — THRE)
 #define UART0_LSR (*(volatile uint8_t*)(UART0_BASE + 0x05))
+
+#define UART0_RBR (*(volatile uint8_t*)(UART0_BASE + 0x00))
+
 #define LSR_THRE 0x20
 #define LSR_DR 0x01
 
