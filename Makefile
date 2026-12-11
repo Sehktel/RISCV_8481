@@ -2,17 +2,11 @@
 # Makefile — RISC-V OS (DevSecOps)
 #
 # Архитектура сборки:
-#   Весь тулчейн (CMake, clang-format, cppcheck, Doxygen) живёт в контейнере
-#   riscv_os_devsecops. На хосте атомарные цели исполняются через контейнер,
-#   внутри CI-контейнера (act/Gitea Actions) — нативно, потому что docker
-#   внутри контейнера недоступен.
+#   Весь тулчейн живёт в контейнере riscv_os_devsecops.
+#   На хосте цели запускаются через DOCKER_RUN; внутри CI (act/Forgejo)
+#   DOCKER_RUN пуст и команды выполняются напрямую.
 # ==============================================================================
 
-# ---------------------------------------------------------------
-# Режим исполнения атомарных целей.
-# Переменная CI выставляется act/Gitea Actions автоматически;
-# внутри job-контейнера DOCKER_RUN пуст и команды идут напрямую.
-# ---------------------------------------------------------------
 ifneq ($(CI),)
 DOCKER_RUN =
 else
@@ -32,72 +26,100 @@ SOURCES := $(shell find src -name '*.c' -not -path '*/.*')
 HEADERS := $(shell find src -name '*.h' -not -path '*/.*')
 
 GITLEAKS_CONFIG = --source . --config .gitleaks.toml
-GITLEAKS_ARGS = --source . --config .gitleaks.toml --platform gitea --verbose --redact
+VERBOSE         ?= 0
+KEEP_PACKAGES   ?= 10
+FORGEJO_URL     ?= http://forgejo:3000
+FORGEJO_PUBLIC  ?= http://localhost:3000
+MANTIS_URL      ?= http://mantis:8989
 
 .PHONY: all \
-		clean clear docker-clear\
-		build       docker-build  \
-		format      docker-format \
-		style       docker-style \
-		tidy        docker-tidy \
-		sast        docker-sast \
-		secrets-staged \
-		secrets     docker-secrets \
-		docs        docker-docs \
-		test-mmu    test-smoke \
-		debug       docker-debug \
-		ci-verify \
-		run gdb \
-		check-size  size\
-		sign
+        clean          clear          docker-clear   \
+        build          run            docker-build   \
+        debug          gdb            docker-debug   \
+        format                        docker-format  \
+        style                         docker-style   \
+        tidy           ci-verify      docker-tidy    \
+        sast           sast-report    docker-sast    \
+        docs           sign           verify-tamper  \
+        docker-docs    secrets        docker-secrets \
+        secrets-staged test-mmu       test-smoke     \
+        size           check-size     publish        \
+        pkg-cleanup    chatops-ok     chatops-fail
 
-# Базовый конвейер: чистая сборка в контейнере и запуск в QEMU
-all: docker-clear build run
+all: clear build run
 
 # ==============================================================================
-# 1. АТОМАРНЫЕ ЦЕЛИ
+# 1. СБОРКА И ОЧИСТКА
 # ==============================================================================
 
-## Сборка ядра (CMake + кросс-тулчейн RISC-V)
 build:
 	$(DOCKER_RUN) sh -c "cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/riscv64-toolchain.cmake . && cmake --build build"
+	@ls -lh bin/kernel.elf bin/kernel.bin
 
-## Проверка стиля кода (clang-format, только проверка)
+clean:
+	$(DOCKER_RUN) sh -c "rm -rf build bin/*"
+
+clear: clean
+
+# ==============================================================================
+# 2. КАЧЕСТВО КОДА И БЕЗОПАСНОСТЬ (SAST / SECRETS)
+# ==============================================================================
+
+secrets:
+	$(DOCKER_RUN) sh -c "HOME=/tmp git config --global --add safe.directory '*' && HOME=/tmp gitleaks detect $(GITLEAKS_CONFIG) --platform gitea --verbose --redact"
+
+secrets-staged:
+	$(DOCKER_RUN) sh -c "HOME=/tmp git config --global --add safe.directory '*' && HOME=/tmp gitleaks protect --staged $(GITLEAKS_CONFIG) --verbose --redact"
+
 style:
 	$(DOCKER_RUN) sh -c "clang-format --dry-run --Werror $(SOURCES) $(HEADERS)"
 
-## Автоматическое форматирование кода (clang-format)
 format:
 	$(DOCKER_RUN) sh -c "clang-format -i $(SOURCES) $(HEADERS)"
 
-## Статический анализ кода (cppcheck)
 sast:
-	$(DOCKER_RUN) cppcheck --enable=warning,style,performance,portability \
-	         --platform=unix64 \
-	         --library=.infrastructure/cppcheck/kernel.cfg \
-	         --error-exitcode=1 \
-	         --suppress=missingIncludeSystem \
-	         --suppress=unusedFunction \
-	         --inline-suppr \
-	         src/
+	$(DOCKER_RUN) sh -c 'mkdir -p build; \
+		cppcheck --enable=warning,style,performance,portability \
+			--platform=unix64 \
+			--library=.infrastructure/cppcheck/kernel.cfg \
+			--error-exitcode=1 \
+			--suppress=missingIncludeSystem \
+			--suppress=unusedFunction \
+			--inline-suppr \
+			src/ > build/sast.txt 2>&1; \
+		rc=$$?; cat build/sast.txt; exit $$rc'
 
-## Глубокий статический анализ кода (clang-tidy: bugprone-*, cert-*)
 tidy:
-	$(DOCKER_RUN) sh -c "clang-tidy $(SOURCES) \
-	         --warnings-as-errors='*' \
-	         -header-filter='^/workspace/src/' \
-	         -- \
-	         --target=riscv64-unknown-elf \
-	         -march=rv64gc \
-	         -mabi=lp64d \
-	         -ffreestanding \
-	         -nostdlib \
-	         -Isrc \
-	         -Isrc/include"
+	$(DOCKER_RUN) sh -c 'mkdir -p build; \
+		clang-tidy $(SOURCES) \
+			--warnings-as-errors="*" \
+			-header-filter="^/workspace/src/" \
+			-- \
+			--target=riscv64-unknown-elf \
+			-march=rv64gc \
+			-mabi=lp64d \
+			-ffreestanding \
+			-nostdlib \
+			-Isrc \
+			-Isrc/include > build/tidy.txt 2>&1; \
+		rc=$$?; cat build/tidy.txt; exit $$rc'
 
-## Headless-тест ядра в QEMU: валидация старта Sv39 MMU (для CI)
+# ==============================================================================
+# 3. БИНАРНЫЕ ПРОВЕРКИ И ТЕСТЫ В QEMU
+# ==============================================================================
+
+check-size: size
+
+size:
+	@echo "Размеры секций ELF:"
+	$(DOCKER_RUN) riscv64-unknown-elf-size bin/kernel.elf
+	$(DOCKER_RUN) python3 .infrastructure/scripts/size_gate.py bin/kernel.elf
+
+ci-verify:
+	$(DOCKER_RUN) python3 .infrastructure/scripts/smoke_test.py $(VERBOSE)
+
 test-mmu:
-	$(DOCKER_RUN) sh -c "timeout -k 2 15 \
+	$(DOCKER_RUN) sh -c "mkdir -p build && timeout -k 2 15 \
 		qemu-system-riscv64 -M virt -bios none -kernel bin/kernel.bin -nographic \
 		> build/qemu-boot.log 2>&1 < /dev/null || true; \
 	if grep -q 'Sv39 инициализирован' build/qemu-boot.log \
@@ -109,16 +131,17 @@ test-mmu:
 		cat build/qemu-boot.log; \
 		exit 1; \
 	fi"
-## Контрактный smoke-тест: полный прогон ядра с подачей команд в stdin
-test-smoke:
-	$(DOCKER_RUN) sh -c "grep -q 'ЭТОЙ СТРОКИ В ЛОГЕ НЕТ' build/qemu-smoke.log \
-		&& echo 'BAD: валидатор пропускает что угодно' \
-		|| echo 'OK: отрицательный кейс ловится'"
 
-	$(DOCKER_RUN) sh -c "printf 'info\nmemtest\nusermode\npmptest\nexit\n' \
+test-smoke:
+	$(DOCKER_RUN) sh -c "mkdir -p build && printf 'info\nmemtest\nusermode\npmptest\nexit\n' \
 		| timeout -k 2 30 \
 		  qemu-system-riscv64 -M virt -bios none -kernel bin/kernel.bin -nographic \
 		  > build/qemu-smoke.log 2>&1; \
+	if grep -q 'ЭТОЙ СТРОКИ В ЛОГЕ НЕТ' build/qemu-smoke.log; then \
+		echo 'BAD: валидатор пропускает что угодно'; exit 1; \
+	else \
+		echo 'OK: отрицательный кейс ловится'; \
+	fi; \
 	check() { grep -q \"$$1\" build/qemu-smoke.log || { \
 		echo \"[CI] FAIL: не найдено: $$1\"; cat build/qemu-smoke.log; exit 1; }; }; \
 	check 'Sv39 инициализирован'; \
@@ -137,22 +160,140 @@ test-smoke:
 	fi; \
 	echo '[CI] PASS: полный контракт отработал (MMU, heap, usermode, pmptest, exit)'"
 
-# VERBOSE=1           — печатать лог QEMU после прогона
-# VERBOSE=interactive — ручной режим: QEMU с живым stdin, без валидации
-VERBOSE ?= 0
+# ==============================================================================
+# 4. ПОДПИСЬ, РЕЛИЗ, ОТЧЁТЫ И CHATOPS
+# ==============================================================================
 
-## Контрактный smoke-тест: интерактивный прогон ядра + валидация (для CI)
-ci-verify: build
-	$(DOCKER_RUN) python3 .infrastructure/scripts/smoke_test.py $(VERBOSE)
+sign:
+	@test -n "$$SIGN_KEY" || { echo "[SIGN] SIGN_KEY не задан"; exit 1; }
+	@printf '%s\n' "$$SIGN_KEY" > /tmp/sign.key && chmod 600 /tmp/sign.key
+	@trap 'rm -f /tmp/sign.key' EXIT; \
+	openssl pkeyutl -sign -rawin -in bin/kernel.bin -inkey /tmp/sign.key -out bin/kernel.bin.sig && \
+	openssl pkeyutl -verify -rawin -in bin/kernel.bin -sigfile bin/kernel.bin.sig -pubin -inkey pub/kernel_sign.pub && \
+	echo "[SIGN] Подпись валидна"
 
-## Очистка артефактов сборки
-clean:
-	$(DOCKER_RUN) sh -c "rm -rf build bin/*"
+verify-tamper:
+	@cp bin/kernel.bin bin/kernel.bin.orig
+	@trap 'mv -f bin/kernel.bin.orig bin/kernel.bin' EXIT; \
+	echo X >> bin/kernel.bin; \
+	if openssl pkeyutl -verify -rawin -in bin/kernel.bin -sigfile bin/kernel.bin.sig -pubin -inkey pub/kernel_sign.pub 2>/dev/null; then \
+		echo "[SIGN] Подпись прошла на испорченном бинарнике — комплаенс провален"; exit 1; \
+	fi; \
+	echo "[SIGN] Tamper test passed"
 
-clear: clean
+sast-report:
+	@ISSUE_ID=$$(echo "$${GITHUB_REF_NAME}" | sed -n 's|^issue/\([0-9][0-9]*\).*|\1|p'); \
+	if [ -z "$$ISSUE_ID" ]; then \
+		echo "Ветка без привязки к issue ($${GITHUB_REF_NAME}) — отчёт не отправляю."; \
+		exit 0; \
+	fi; \
+	mkdir -p build; \
+	{ \
+		echo "=== прогон $${GITHUB_RUN_NUMBER:-?}, commit $${GITHUB_SHA:-?} ==="; \
+		echo "=== cppcheck ==="; cat build/sast.txt 2>/dev/null || true; \
+		echo "=== clang-tidy ==="; cat build/tidy.txt 2>/dev/null || true; \
+	} > build/sast_report.txt; \
+	jq -n --rawfile body build/sast_report.txt '{body: $$body}' | \
+	curl -sS --fail -X POST \
+		-H "Authorization: $${MANTIS_TOKEN}" \
+		-H 'Content-Type: application/json' \
+		-d @- "$(MANTIS_URL)/api/rest/issues/$${ISSUE_ID}/notes"
+
+publish:
+	@OWNER="$${GITHUB_REPOSITORY_OWNER:-$${GITHUB_REPOSITORY%%/*}}"; \
+	PKG_API="$(FORGEJO_URL)/api/packages/$${OWNER}/generic/kernel"; \
+	curl -sS -o /dev/null -u "oauth2:$${PACKAGE_TOKEN}" \
+		-X DELETE "$${PKG_API}/$${GITHUB_SHA}" || true; \
+	curl -sS --fail \
+		--user "oauth2:$${PACKAGE_TOKEN}" \
+		--upload-file bin/kernel.bin \
+		"$${PKG_API}/$${GITHUB_SHA}/kernel.bin"; \
+	echo "Артефакт: Packages -> kernel -> version $${GITHUB_SHA}"
+
+pkg-cleanup:
+	@OWNER="$${GITHUB_REPOSITORY_OWNER:-$${GITHUB_REPOSITORY%%/*}}"; \
+	HTTP_CODE=$$(curl -sS -w "%{http_code}" -o /tmp/versions.json \
+		-u "oauth2:$${PACKAGE_TOKEN}" \
+		"$(FORGEJO_URL)/api/v1/packages/$${OWNER}?type=generic&q=kernel&limit=50"); \
+	echo "HTTP status: $${HTTP_CODE}"; \
+	test "$${HTTP_CODE}" = "200" || { echo "API вернул не 200 — прерываем очистку"; exit 1; }; \
+	VERSIONS=$$(grep -oE '"version" *: *"[^"]*"' /tmp/versions.json | cut -d'"' -f4); \
+	echo "Найдено версий: $$(echo "$$VERSIONS" | wc -w)"; \
+	i=0; \
+	for v in $$VERSIONS; do \
+		i=$$((i + 1)); \
+		if [ "$$i" -le "$(KEEP_PACKAGES)" ]; then \
+			echo "Оставляем ($${i}/$(KEEP_PACKAGES)): $$v"; \
+			continue; \
+		fi; \
+		echo "Удаляю старую версию ($${i}): $$v"; \
+		curl -sS -o /dev/null -w "  DELETE $${v}: %{http_code}\n" \
+			-u "oauth2:$${PACKAGE_TOKEN}" \
+			-X DELETE \
+			"$(FORGEJO_URL)/api/packages/$${OWNER}/generic/kernel/$${v}"; \
+	done
+
+chatops-ok:
+	@CLEAN_URL=$$(printf '%s' "$${MATTERMOST_WEBHOOK_URL}" | tr -d '\r\n '); \
+	if [ -z "$${CLEAN_URL}" ]; then \
+		echo "MATTERMOST_WEBHOOK_URL не задан, пропускаем уведомление."; \
+		exit 0; \
+	fi; \
+	TEXT=$$(printf '%s\n' \
+		"#### :white_check_mark: Сборка и все гейты безопасности пройдены!" \
+		"| Параметр | Значение |" \
+		"| :--- | :--- |" \
+		"| **Репозиторий** | \`$${GITHUB_REPOSITORY}\` |" \
+		"| **Ветка / Коммит** | \`$${GITHUB_REF_NAME}\` (\`$${GITHUB_SHA}\`) |" \
+		"| **Инициатор** | @$${GITHUB_ACTOR} |" \
+		"| **Пайплайн** | [Открыть в Forgejo]($(FORGEJO_PUBLIC)/$${GITHUB_REPOSITORY}/actions/runs/$${GITHUB_RUN_NUMBER}) |"); \
+	jq -n --arg username "RISC-V DevSecOps Bot" --arg text "$$TEXT" \
+		'{username: $$username, text: $$text}' | \
+	curl -f -s -S -X POST -H 'Content-Type: application/json' -d @- "$${CLEAN_URL}"
+
+
+chatops-fail:
+	@CLEAN_URL=$$(printf '%s' "$${MATTERMOST_WEBHOOK_URL}" | tr -d '\r\n '); \
+	if [ -z "$${CLEAN_URL}" ]; then \
+		echo "MATTERMOST_WEBHOOK_URL не задан, пропускаем уведомление."; \
+		exit 0; \
+	fi; \
+	TEXT=$$(printf '%s\n' \
+		"#### :rotating_light: Провал CI/CD гейта безопасности!" \
+		"| Параметр | Значение |" \
+		"| :--- | :--- |" \
+		"| **Репозиторий** | \`$${GITHUB_REPOSITORY}\` |" \
+		"| **Ветка / Коммит** | \`$${GITHUB_REF_NAME}\` (\`$${GITHUB_SHA}\`) |" \
+		"| **Инициатор** | @$${GITHUB_ACTOR} |" \
+		"| **Лог ошибки** | [Открыть в Forgejo]($(FORGEJO_PUBLIC)/$${GITHUB_REPOSITORY}/actions/runs/$${GITHUB_RUN_NUMBER}) |"); \
+	jq -n --arg username "RISC-V DevSecOps Bot" --arg text "$$TEXT" \
+		'{username: $$username, text: $$text}' | \
+	curl -f -s -S -X POST -H 'Content-Type: application/json' -d @- "$${CLEAN_URL}"
 
 # ==============================================================================
-# 2. ПСЕВДОНИМЫ ДЛЯ СОВМЕСТИМОСТИ (docker-*)
+# 5. ДОКУМЕНТАЦИЯ, ЛОКАЛЬНЫЙ ЗАПУСК И ОТЛАДКА
+# ==============================================================================
+
+docs:
+	@mkdir -p docs/generated
+	$(DOCKER_RUN) doxygen docs/Doxyfile
+	@echo "Документация и Call-графы сгенерированы в папке: docs/generated/html/index.html"
+
+run:
+	qemu-system-riscv64 -M virt -bios none -kernel bin/kernel.bin -nographic
+
+debug:
+	$(DOCKER_RUN) sh -c "cmake -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TOOLCHAIN_FILE=cmake/riscv64-toolchain.cmake . && cmake --build build"
+	@echo "========================================================="
+	@echo "QEMU ожидает GDB на порту 1234. Откройте новый терминал и выполните: make gdb"
+	@echo "========================================================="
+	qemu-system-riscv64 -M virt -bios none -kernel bin/kernel.bin -nographic -s -S
+
+gdb:
+	gdb-multiarch -ex "target remote localhost:1234" bin/kernel.elf
+
+# ==============================================================================
+# 6. ПСЕВДОНИМЫ ДЛЯ СОВМЕСТИМОСТИ (docker-*)
 # ==============================================================================
 
 docker-build: build
@@ -164,55 +305,3 @@ docker-tidy: tidy
 docker-secrets: secrets
 docker-docs: docs
 docker-debug: debug
-
-# ==============================================================================
-# 3. ГЕНЕРАЦИЯ ДОКУМЕНТАЦИИ
-# ==============================================================================
-
-## HTML-документация и графы вызовов (Doxygen)
-docs:
-	@mkdir -p docs/generated
-	$(DOCKER_RUN) doxygen docs/Doxyfile
-	@echo "Документация и Call-графы сгенерированы в папке: docs/generated/html/index.html"
-
-## Аудит всей истории Git на наличие секретов (для CI)
-secrets:
-	$(DOCKER_RUN) sh -c "HOME=/tmp git config --global --add safe.directory '*' && HOME=/tmp gitleaks detect $(GITLEAKS_CONFIG) --platform gitea --verbose --redact"
-
-## Аудит только подготовленных к коммиту изменений (для pre-commit хука)
-secrets-staged:
-	$(DOCKER_RUN) sh -c "HOME=/tmp git config --global --add safe.directory '*' && HOME=/tmp gitleaks protect --staged $(GITLEAKS_CONFIG) --verbose --redact"
-
-# ==============================================================================
-# 4. ЭМУЛЯЦИЯ И ОТЛАДКА НА ХОСТЕ (QEMU / GDB)
-# ==============================================================================
-
-## Запуск ядра в QEMU
-run:
-	qemu-system-riscv64 -M virt -bios none -kernel bin/kernel.bin -nographic
-
-## Запуск QEMU в режиме ожидания GDB (порт 1234)
-debug:
-	$(DOCKER_RUN) sh -c "cmake -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TOOLCHAIN_FILE=cmake/riscv64-toolchain.cmake . && cmake --build build"
-
-	@echo "========================================================="
-	@echo "QEMU ожидает GDB на порту 1234. Откройте новый терминал и выполните: make gdb"
-	@echo "========================================================="
-	qemu-system-riscv64 -M virt -bios none -kernel bin/kernel.bin -nographic -s -S
-
-## Подключение gdb-multiarch к запущенному QEMU
-gdb:
-	gdb-multiarch -ex "target remote localhost:1234" bin/kernel.elf
-
-check-size: size
-
-size:
-	echo "Размеры секций ELF:"
-	size bin/kernel.elf
-	sh -c "python3 .infrastructure/scripts/size_gate.py build/kernel.elf"
-
-sign:
-	echo "$$SIGN_KEY" > /tmp/sign.key && chmod 600 /tmp/sign.key
-	openssl pkeyutl -sign -rawin -in bin/kernel.bin -inkey /tmp/sign.key -out bin/kernel.bin.sig
-	rm /tmp/sign.key
-	openssl pkeyutl -verify -rawin -in bin/kernel.bin -sigfile bin/kernel.bin.sig -pubin -inkey pub/kernel_sign.pub && echo "[SIGN] Подпись валидна"
