@@ -41,7 +41,8 @@ CHECKS = [
     ("kfree: Invalid/corrupted header", "heap: double-free пойман"),
     ("SYS_GET_TICKS вернул ненулевое время", "usermode: ecall вернул тики"),
     ("Процесс U-mode завершился через SYS_EXIT (код: 0)", "usermode: SYS_EXIT"),
-    ("[SECURITY] MMU Violation! Store/AMO Page Fault", "pmptest: классификация page fault"),
+    ("[SECURITY] PMP Violation! Store/AMO Access Fault", "pmptest: классификация PMP access fault"),
+    ("mcause=7", "pmptest: код причины Store/AMO access fault"),
     ("mtval=0x10000000", "pmptest: точный адрес нарушения"),
     ("Ядро устояло, управление возвращено в M-mode Shell", "pmptest: возврат в Shell"),
     ("[U-MODE] task=1", "multitask: задача 1 исполняется по VA 0x1000 и печатает свой id"),
@@ -82,6 +83,7 @@ def run_qemu() -> str:
         child = pexpect.spawn(
             QEMU_CMD, timeout=30, encoding="utf-8", codec_errors="replace"
         )
+        os.makedirs("build", exist_ok=True)
         with open(LOG, "w", encoding="utf-8") as log:
             child.logfile = log
             for cmd in COMMANDS:

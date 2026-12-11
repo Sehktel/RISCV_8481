@@ -134,33 +134,8 @@ test-mmu:
 		exit 1; \
 	fi"
 
-test-smoke:
-	$(DOCKER_RUN) sh -c "mkdir -p build && printf 'info\nmemtest\nusermode\npmptest\nexit\n' \
-		| timeout -k 2 30 \
-		  qemu-system-riscv64 -M virt -bios none -kernel bin/kernel.bin -nographic \
-		  > build/qemu-smoke.log 2>&1; \
-	if grep -q 'ЭТОЙ СТРОКИ В ЛОГЕ НЕТ' build/qemu-smoke.log; then \
-		echo 'BAD: валидатор пропускает что угодно'; exit 1; \
-	else \
-		echo 'OK: отрицательный кейс ловится'; \
-	fi; \
-	check() { grep -q \"$$1\" build/qemu-smoke.log || { \
-		echo \"[CI] FAIL: не найдено: $$1\"; cat build/qemu-smoke.log; exit 1; }; }; \
-	check 'Sv39 инициализирован'; \
-	check 'Трансляция включена'; \
-	check 'Всего блоков: 1 | Занято: 0 B'; \
-	check 'Попытка Double-Free на p3'; \
-	check 'kfree: Invalid/corrupted header'; \
-	check 'SYS_GET_TICKS вернул ненулевое время'; \
-	check 'Процесс U-mode завершился через SYS_EXIT (код: 0)'; \
-	check 'SECURITY] MMU Violation! Store/AMO Page Fault'; \
-	check 'mtval=0x10000000'; \
-	check 'Ядро устояло, управление возвращено в M-mode Shell'; \
-	check 'Завершение работы системы'; \
-	if grep -q 'PANIC' build/qemu-smoke.log; then \
-		echo '[CI] FAIL: ядро запаниковало'; cat build/qemu-smoke.log; exit 1; \
-	fi; \
-	echo '[CI] PASS: полный контракт отработал (MMU, heap, usermode, pmptest, exit)'"
+test-smoke: build
+	@$(DOCKER_RUN) python3 .infrastructure/scripts/smoke_test.py
 
 # ==============================================================================
 # 4. ПОДПИСЬ, РЕЛИЗ, ОТЧЁТЫ И CHATOPS
@@ -183,23 +158,6 @@ verify-tamper:
 	fi; \
 	echo "[SIGN] Tamper test passed"
 
-# sast-report:
-# 	@ISSUE_ID=$$(echo "$${GITHUB_REF_NAME}" | sed -n 's|^issue/\([0-9][0-9]*\).*|\1|p'); \
-# 	if [ -z "$$ISSUE_ID" ]; then \
-# 		echo "Ветка без привязки к issue ($${GITHUB_REF_NAME}) — отчёт не отправляю."; \
-# 		exit 0; \
-# 	fi; \
-# 	mkdir -p build; \
-# 	{ \
-# 		echo "=== прогон $${GITHUB_RUN_NUMBER:-?}, commit $${GITHUB_SHA:-?} ==="; \
-# 		echo "=== cppcheck ==="; cat build/sast.txt 2>/dev/null || true; \
-# 		echo "=== clang-tidy ==="; cat build/tidy.txt 2>/dev/null || true; \
-# 	} > build/sast_report.txt; \
-# 	jq -n --rawfile body build/sast_report.txt '{body: $$body}' | \
-# 	curl -sS --fail -X POST \
-# 		-H "Authorization: $${MANTIS_TOKEN}" \
-# 		-H 'Content-Type: application/json' \
-# 		-d @- "$(MANTIS_URL)/api/rest/issues/$${ISSUE_ID}/notes"
 
 sast-report:
 	@REF="$${GITHUB_REF_NAME:-$$(git branch --show-current 2>/dev/null)}"; \
@@ -208,12 +166,6 @@ sast-report:
 		echo "Ветка без привязки к issue ($$REF) — отчёт не отправляю."; \
 		exit 0; \
 	fi; \
-<<<<<<< HEAD
-	ISSUE_ID=$$((10#$$ISSUE_ID)); \
-	mkdir -p build; \
-	{ \
-		echo "=== прогон $${GITHUB_RUN_NUMBER:-?}, commit $${GITHUB_SHA:-?} ==="; \
-=======
 	ISSUE_ID=$$(printf '%s\n' "$$ISSUE_ID" | sed 's/^0*//'); \
 	ISSUE_ID=$${ISSUE_ID:-0}; \
 	RUN_ID="$${GITHUB_RUN_NUMBER:-local}"; \
@@ -224,7 +176,6 @@ sast-report:
 	mkdir -p build; \
 	{ \
 		echo "=== прогон $${RUN_ID}, commit $${COMMIT_ID} ==="; \
->>>>>>> issue/0000005
 		echo "=== cppcheck ==="; head -n 120 build/sast.txt 2>/dev/null || true; \
 		echo "=== clang-tidy ==="; head -n 120 build/tidy.txt 2>/dev/null || true; \
 	} > build/sast_report.txt; \
