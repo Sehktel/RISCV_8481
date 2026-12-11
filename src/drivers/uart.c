@@ -2,10 +2,24 @@
 #include "types.h"
 #include <stdarg.h>
 
+/**
+ * @brief Записывает байт в регистр UART по смещению от базового адреса.
+ * @param reg Смещение регистра (например, @c UART_LCR).
+ * @param val Записываемое значение.
+ */
 static inline void uart_write_reg(uint8_t reg, uint8_t val) {
     *(volatile uint8_t*)(UART0_BASE + reg) = val;
 }
 
+/**
+ * @brief Инициализирует UART0 (NS16550A) под заданный формат кадра.
+ * @param baudrate Скорость в бодах (делитель обязан уложиться в 16 бит).
+ * @param data_bits Число бит данных (см. @c uart_databits_t).
+ * @param parity Режим чётности (см. @c uart_parity_t).
+ * @param stop_bits Число стоп-бит (см. @c uart_stopbits_t).
+ * @return @c UART_OK при успехе; @c UART_ERR_INVALID_BAUD или
+ *         @c UART_ERR_INVALID_PARAM при некорректных аргументах.
+ */
 uart_err_t uart_init(uint32_t baudrate, uart_databits_t data_bits, uart_parity_t parity, uart_stopbits_t stop_bits) {
     // 1. Защита от деления на ноль и невалидного baudrate
     // Максимальный baudrate ограничен делителем = 1 (UART_CLOCK_HZ / 16)

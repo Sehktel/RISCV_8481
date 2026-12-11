@@ -10,6 +10,10 @@
     .section .user_prog, "ax"
     .global user_prog_start
     .global user_prog_end
+/**
+ * @brief Тело U-процесса: читает свой id с вершины стека, крутит счётчик
+ *        и периодически печатает его через ecall SYS_PRINT_NUM.
+ */
 user_prog_start:
     ld   a1, 0(sp)          # a1 = id с вершины стека
     mv   s1, a1             # id живёт в s1 — a1 переиспользуется

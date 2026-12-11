@@ -43,9 +43,14 @@ void pmp_configure_user(uintptr_t ustack_base, uintptr_t ustack_top) {
     asm volatile("sfence.vma zero, zero" ::: "memory");
 }
 
-/* Дефолтный профиль U-задач: один TOR-регион на всё пространство с R+W+X.
- * M-mode не ограничен (нет бита L). Строгие профили (pmptest, per-task в
- * schedule_next) переопределяют его на время своего входа в U-mode. */
+/**
+ * @brief Устанавливает дефолтный профиль PMP для U-задач.
+ *
+ * Один TOR-регион на всё адресное пространство с правами R+W+X. Бит L не
+ * выставлен, поэтому ограничение действует только для U-mode, а M-mode
+ * остаётся неограниченным. Строгие профили (pmptest, per-task в
+ * schedule_next) переопределяют его на время своего входа в U-mode.
+ */
 void pmp_set_default_user_profile(void) {
     /* Регион 0: TOR, база 0, верх — всё адресное пространство. R+W+X, без L:
      * ограничения видит только U-mode. Ровно та конфигурация, что стояла
@@ -62,6 +67,13 @@ void pmp_set_default_user_profile(void) {
  * Виртуальные macropfor-макросы write_csr/read_csr здесь не подходят:
  * они строят имя регистра токеном и требуют константный номер. */
 
+/**
+ * @brief Записывает значение в регистр @c pmpaddrN по динамическому индексу.
+ * @param idx Номер записи PMP (0..7); значения вне диапазона игнорируются.
+ * @param val Значение адреса (для TOR уже сдвинутое вправо на 2).
+ * @note Имена CSR вшиваются в инструкцию на этапе компиляции, поэтому
+ *       индекс раскрывается через @c switch — макрос write_csr здесь не подходит.
+ */
 static inline void pmpaddr_csr_write(int idx, uintptr_t val) {
     switch (idx) {
     case 0:
@@ -92,6 +104,13 @@ static inline void pmpaddr_csr_write(int idx, uintptr_t val) {
         break; /* индекс за пределами конфигурации — игнорируем */
     }
 }
+/**
+ * @brief Устанавливает байт конфигурации записи PMP по динамическому индексу.
+ * @param idx Номер записи PMP (0..15).
+ * @param cfg Байт конфигурации (права доступа + режим адресации A).
+ * @note Байт вписывается в нужный банк @c pmpcfgN (по 8 записей на CSR),
+ *       не затрагивая соседние записи.
+ */
 static inline void pmpcfg_csr_write(int idx, uint8_t cfg) {
     const int reg = idx / 8; /* pmpcfg0..3: по 8 записей на CSR */
     const int shift = (idx % 8) * 8;

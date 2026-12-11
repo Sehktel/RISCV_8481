@@ -4,7 +4,11 @@
 #define MSTATUS_MIE (1ULL << 3) // Глобальное разрешение прерываний в Machine-mode
 #define MIE_MTIE (1ULL << 7)    // Разрешение прерываний от машинного таймера
 
-/* Готовит mstatus к mret в нужный режим: 0 = U-mode (MPP=00), 1 = M-mode (MPP=11). */
+/**
+ * @brief Готовит @c mstatus к @c mret: задаёт целевой режим привилегий в поле MPP.
+ * @param machine_mode 0 — возврат в U-mode (MPP=00), 1 — возврат в M-mode (MPP=11).
+ * @note Поле MPP занимает биты 12:11 регистра @c mstatus.
+ */
 void csr_set_return_mode(int machine_mode) {
     uint64_t m = read_csr(mstatus);
     m &= ~(3ULL << 11); /* стереть MPP */

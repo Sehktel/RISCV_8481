@@ -120,10 +120,21 @@ static uint8_t* kmalloc_page(size_t size, uint8_t** raw_out);
 
 trap_frame_t* schedule_next(trap_frame_t* current_frame);
 
+/**
+ * @brief Задаёт указатель стека ядра, на который вернётся управление в Shell.
+ * @param sp Адрес вершины фрейма @c enter_user_mode.
+ */
 void sched_set_shell_return_sp(uint64_t sp) {
     shell_return_sp = sp;
 }
 
+/**
+ * @brief Помечает текущую задачу мёртвой и передаёт управление следующей.
+ * @param frame Фрейм прерванной задачи.
+ * @return Фрейм следующего исполнителя (или возврат в Shell, если задач нет).
+ * @note Если READY-задач больше нет, schedule_next сам сворачивает демо
+ *       через sched_return_to_shell.
+ */
 trap_frame_t* kill_current_task(trap_frame_t* frame) {
     if (current_task_idx >= 0) {
         tasks[current_task_idx].state = TASK_DEAD; /* до возврата! */
@@ -163,6 +174,15 @@ trap_frame_t* schedule_next(trap_frame_t* current_frame) {
     return sched_return_to_shell(current_frame);
 }
 
+/**
+ * @brief Единый обработчик машинных ловушек (прерываний и исключений).
+ * @param frame Фрейм сохранённых регистров прерванной задачи.
+ * @return Фрейм контекста, в который следует вернуться через @c mret.
+ *
+ * Разбирает @c mcause и обслуживает: таймерное прерывание (вытесняющий
+ * Round-Robin), системные вызовы из U-mode (ecall), нарушения PMP и
+ * page fault-ы Sv39. Необработанное исключение приводит к остановке ядра.
+ */
 trap_frame_t* trap_handler(trap_frame_t* frame) {
     uint64_t mcause = read_csr(mcause);
     uint64_t mepc = read_csr(mepc);
@@ -316,6 +336,11 @@ uint64_t sys_call(uint64_t sys_num, uint64_t arg0, uint64_t arg1) {
     return a0;
 }
 
+/**
+ * @brief Освобождает ресурсы всех занятых задач (таблицы, стеки, код).
+ * @note Порядок важен: сначала адресное пространство из пула таблиц,
+ *       затем блоки из кучи — каждый ровно один раз.
+ */
 static void tasks_cleanup(void) {
     for (int i = 0; i < MAX_TASKS; i++) {
         if (tasks[i].state == TASK_UNUSED) continue;
@@ -339,6 +364,12 @@ static void tasks_cleanup(void) {
     }
 }
 
+/**
+ * @brief Запускает демонстрацию вытесняющего планировщика Round-Robin.
+ *
+ * Сбрасывает таблицу задач, создаёт две U-задачи, включает таймер и
+ * опускает CPU в U-mode. По завершении демонстрации освобождает память задач.
+ */
 void run_scheduler_demo(void) {
     for (int i = 0; i < MAX_TASKS; i++) {
         tasks[i].state = TASK_UNUSED;
@@ -375,6 +406,15 @@ void run_scheduler_demo(void) {
     tasks_cleanup();
 }
 
+/**
+ * @brief Создаёт U-задачу в указанном слоте таблицы задач.
+ * @param slot Индекс слота (0..MAX_TASKS-1).
+ * @return true при успехе; false при нехватке памяти или таблиц.
+ *
+ * Выделяет стек ядра и приватные страницы кода/стека пользователя, создаёт
+ * адресное пространство, копирует образ программы и готовит начальный
+ * @c trap_frame_t на вершине стека ядра.
+ */
 bool task_create(int slot) {
     const size_t STACK_SIZE = 4096;
     // const uintptr_t USTACK_VA = 0x4000000000UL; /* регион этапа 2: L1[256] */
@@ -449,13 +489,21 @@ bool task_create(int slot) {
     return true;
 }
 
-/* Сообщает планировщику, что текущая задача отсутствует: следующий
- * kill_current_task не пометит никакой слот как завершённый.
- * Используется демо, которые входят в U-mode вне задач планировщика. */
+/**
+ * @brief Сбрасывает понятие «текущей задачи» у планировщика.
+ *
+ * Нужно демонстрациям, которые входят в U-mode вне задач планировщика:
+ * тогда следующий @c kill_current_task не пометит как завершённый ни один слот.
+ */
 void sched_clear_current_task(void) {
     current_task_idx = -1;
 }
 
+/**
+ * @brief Корректно сворачивает демонстрацию и готовит возврат в Shell.
+ * @param frame Фрейм, который будет перезаписан контекстом возврата.
+ * @return Фрейм с @c mepc/@c sp, ведущими в @c exit_user_mode_return.
+ */
 static trap_frame_t* sched_return_to_shell(trap_frame_t* frame) {
     timer_enable(false);
     scheduler_active = 0;
@@ -492,6 +540,12 @@ static void user_task(void) {
     }
 }
 
+/**
+ * @brief Запускает одиночную U-задачу (@c user_task) с выводом через ecall.
+ *
+ * Выделяет пользовательский стек, настраивает PMP, опускает CPU в U-mode
+ * и после возврата восстанавливает дефолтный профиль защиты.
+ */
 void run_user_mode_demo(void) {
     const size_t user_stack_size = 4096;
     uint8_t* user_stack = (uint8_t*)kmalloc(user_stack_size);
@@ -526,6 +580,13 @@ static void rogue_uart_task(void) {
     sys_call(SYS_PRINT, (uint64_t) "[U-MODE | ROGUE] ОШИБКА: запись в UART0 прошла без блокировки!\n", 0);
     sys_call(SYS_EXIT, 0, 0);
 }
+/**
+ * @brief Демонстрирует аппаратную защиту PMP.
+ *
+ * Злонамеренная U-задача пытается писать в UART0 напрямую в обход syscall
+ * и должна получить Store Access Fault (mcause=7), после чего ядро
+ * принудительно завершает её и возвращает управление в Shell.
+ */
 void run_pmp_violation_demo(void) {
     const size_t user_stack_size = 4096;
     uint8_t* user_stack = (uint8_t*)kmalloc(user_stack_size);
@@ -566,8 +627,12 @@ void run_pmp_violation_demo(void) {
     kfree(user_stack);
 }
 
-/* Выделяет size байт и возвращает адрес, выровненный на страницу 4 КиБ.
- * Исходный указатель kmalloc сохраняется в *raw_out для последующего kfree. */
+/**
+ * @brief Выделяет @p size байт и возвращает указатель, выровненный на 4 КиБ.
+ * @param size Требуемый размер полезной нагрузки.
+ * @param raw_out Сюда сохраняется исходный указатель kmalloc (для kfree).
+ * @return Выровненный на страницу указатель либо NULL при нехватке памяти.
+ */
 uint8_t* kmalloc_page(size_t size, uint8_t** raw_out) {
     uint8_t* raw = kmalloc(size + 4096);
     if (raw == NULL) return NULL;

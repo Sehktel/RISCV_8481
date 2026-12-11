@@ -17,6 +17,14 @@ _Static_assert(sizeof(block_header_t) % 8 == 0, "block_header_t: размер д
 _Static_assert(_Alignof(block_header_t) <= 16,
                "block_header_t: выравнивание структуры не должно превышать выравнивание кучи");
 
+/**
+ * @brief Инициализирует кучу ядра: формирует единственный свободный блок
+ *        на весь регион [kernel_heap_start, kernel_heap_end).
+ *
+ * Границы выравниваются (снизу — вверх до 16 байт, сверху — вниз), а вся
+ * полезная нагрузка заполняется ядом @c HEAP_POISON_BYTE, по которому
+ * kmalloc затем детектирует use-after-free.
+ */
 void heap_init(void) {
     heap_bounds_start = ALIGN16((uintptr_t)kernel_heap_start);
     heap_bounds_end = (uintptr_t)kernel_heap_end & ~((uintptr_t)15);

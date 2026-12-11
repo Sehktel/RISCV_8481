@@ -3,6 +3,11 @@
 .global trap_vector
 .global enter_user_mode
 
+/**
+ * @brief Точка входа ядра (_start): активирует только hart 0, настраивает
+ *        стек и mtvec, затем передаёт управление в kmain.
+ * @note Харты, кроме нулевого, паркуются в бесконечном @c wfi (метка park).
+ */
 _start:
     # 1. Отключаем все ядра, кроме основного (hart 0)
     csrr a0, mhartid            # Прочитать ID текущего ядра
@@ -20,15 +25,21 @@ _start:
     jal ra, kmain
 
     # 5. Ловушка на случай, если kmain всё-таки завершился
+/** @brief Аварийная петля, если kmain вернул управление (недостижимо). */
 tail_loop:
     wfi
     j tail_loop
 
+/** @brief Парковка неосновных хартов: бесконечное ожидание прерывания. */
 park:
     wfi
     j park
 
 .align 4
+/**
+ * @brief Аппаратный вектор ловушек (Direct): сохраняет контекст 32 регистров,
+ *        вызывает trap_handler и возвращается по фрейму следующего потока.
+ */
 trap_vector:
     # Атомарно меняем местами sp (пользовательский) и mscratch (стек ядра)
     csrrw sp, mscratch, sp
@@ -134,6 +145,13 @@ trap_vector:
 # ОПУСКАНИЕ В USER MODE: void enter_user_mode(uintptr_t entry, uintptr_t user_sp)
 # a0 = адрес точки входа функции в U-mode, a1 = вершина стека пользователя
 # ============================================================================
+/**
+ * @brief Опускает CPU в U-mode: сохраняет callee-saved фрейм ядра, настраивает
+ *        mstatus.MPP=U и satp, затем выполняет @c mret.
+ * @param a0 Адрес точки входа в U-mode.
+ * @param a1 Вершина пользовательского стека.
+ * @param a2 Значение @c satp адресного пространства задачи.
+ */
 enter_user_mode:
     # Сохраняем адрес возврата и callee-saved регистры ядра, чтобы SYS_EXIT вернулся в shell
     addi sp, sp, -112
@@ -174,6 +192,10 @@ enter_user_mode:
 
 # Точка возврата в ядро при вызове системного вызова SYS_EXIT из U-mode
 .global exit_user_mode_return
+/**
+ * @brief Возврат из U-mode в Shell: восстанавливает callee-saved фрейм,
+ *        сохранённый @c enter_user_mode, и выполняет @c ret.
+ */
 exit_user_mode_return:
     # В a0 передан код возврата процесса; текущий sp указывает на сохранённый фрейм enter_user_mode
     ld ra,  0(sp)
