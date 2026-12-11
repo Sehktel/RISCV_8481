@@ -426,8 +426,25 @@ bool task_create(int slot) {
     uint8_t* ustack_raw = NULL;
     size_t prog_len = (size_t)((uintptr_t)user_prog_end - (uintptr_t)user_prog_start);
     uint8_t* code = kmalloc_page(prog_len, &code_raw);
+    if (prog_len > STACK_SIZE) {
+        kfree(kstack);
+        kfree(code_raw);
+        kfree(ustack_raw);
+        return false;
+    }
     uint8_t* ustack = kmalloc_page(STACK_SIZE, &ustack_raw);
     if (code == NULL || ustack == NULL) {
+
+        kmemset(code, 0, STACK_SIZE);
+        kmemset(ustack, 0, STACK_SIZE);
+
+        const uint8_t* src = user_prog_start;
+        for (size_t i = 0; i < prog_len; i++)
+            code[i] = src[i];
+
+        /* Копирование шло через D-side; исполнение пойдёт через I-side */
+        __asm__ volatile("fence.i" ::: "memory");
+
         kfree(kstack);
         kfree(code_raw);
         kfree(ustack_raw);
