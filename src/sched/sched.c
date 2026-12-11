@@ -577,7 +577,9 @@ void run_user_mode_demo(void) {
     sched_clear_current_task();
 
     uintptr_t user_sp = (uintptr_t)(user_stack + user_stack_size);
-    kprintf("[KERNEL] Опускаем процессор в U-mode (entry=0x%lx, user_sp=0x%lx)...\n", (uintptr_t)user_task, user_sp);
+    kprintf(
+        "[KERNEL] Опускаем процессор в U-mode (identity l1_root, без изоляции задач; entry=0x%lx, user_sp=0x%lx)...\n",
+        (unsigned long)(uintptr_t)user_task, (unsigned long)user_sp);
     pmp_configure_user((uintptr_t)user_stack, user_sp);
 
     enter_user_mode((uintptr_t)user_task, user_sp, mmu_kernel_satp());
