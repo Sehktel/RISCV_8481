@@ -30,7 +30,7 @@ VERBOSE         ?= 0
 KEEP_PACKAGES   ?= 10
 FORGEJO_URL     ?= http://forgejo:3000
 FORGEJO_PUBLIC  ?= http://localhost:3000
-MANTIS_URL      ?= http://mantis:8989
+MANTIS_URL      ?= http://localhost:8989
 
 .PHONY: all \
         clean          clear          docker-clear   \
@@ -79,6 +79,7 @@ format:
 
 sast:
 	$(DOCKER_RUN) sh -c 'mkdir -p build; \
+		rm -f build/sast.txt; \
 		cppcheck --enable=warning,style,performance,portability \
 			--platform=unix64 \
 			--library=.infrastructure/cppcheck/kernel.cfg \
@@ -91,6 +92,7 @@ sast:
 
 tidy:
 	$(DOCKER_RUN) sh -c 'mkdir -p build; \
+		rm -f build/tidy.txt; \
 		clang-tidy $(SOURCES) \
 			--warnings-as-errors="*" \
 			-header-filter="^/workspace/src/" \
@@ -188,14 +190,20 @@ sast-report:
 		echo "Ветка без привязки к issue ($$REF) — отчёт не отправляю."; \
 		exit 0; \
 	fi; \
-	ISSUE_ID=$$((10#$$ISSUE_ID)); \
+	ISSUE_ID=$$(printf '%s\n' "$$ISSUE_ID" | sed 's/^0*//'); \
+	ISSUE_ID=$${ISSUE_ID:-0}; \
+	RUN_ID="$${GITHUB_RUN_NUMBER:-local}"; \
+	COMMIT_ID="$${GITHUB_SHA:-$$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"; \
+	if [ -z "$${GITHUB_SHA:-}" ] && [ -n "$$(git status --porcelain 2>/dev/null)" ]; then \
+		COMMIT_ID="$${COMMIT_ID}-dirty"; \
+	fi; \
 	mkdir -p build; \
 	{ \
-		echo "=== прогон $${GITHUB_RUN_NUMBER:-?}, commit $${GITHUB_SHA:-?} ==="; \
+		echo "=== прогон $${RUN_ID}, commit $${COMMIT_ID} ==="; \
 		echo "=== cppcheck ==="; head -n 120 build/sast.txt 2>/dev/null || true; \
 		echo "=== clang-tidy ==="; head -n 120 build/tidy.txt 2>/dev/null || true; \
 	} > build/sast_report.txt; \
-	jq -n --rawfile body build/sast_report.txt '{body: $$body}' | \
+	python3 -c 'import json, pathlib; print(json.dumps({"text": pathlib.Path("build/sast_report.txt").read_text()}))' | \
 	curl -sS --fail -X POST \
 		-H "Authorization: $${MANTIS_TOKEN}" \
 		-H 'Content-Type: application/json' \
