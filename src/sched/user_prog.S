@@ -27,30 +27,5 @@ loop:
     ecall
     j    loop
 
-# user_prog_start:
-#     ld   a1, 0(sp)          # a1 = id (положен ядром по VA вершины стека)
-#     li   t2, 0              # счётчик паузы
-#     li   t3, 2000000        # период между печатями (как у старых worker-задач)
-
-
-# loop:
-#     addi t2, t2, 1
-#     blt  t2, t3, loop
-#     li   t2, 0
-#     addi s0, s0, 1          # ++итерация
-#     mv   a0, a1             # a0 = id
-#     mv   a1, s0             # a1 = номер итерации
-#     li   a7, SYS_PRINT_NUM  # SYS_PRINT_NUM(id, iteration)
-#     ecall
-#     j    loop
-# loop:
-#     addi t2, t2, 1
-#     blt  t2, t3, loop
-#     li   t2, 0
-#     mv   a0, a1             # SYS_PRINT_NUM(id)
-#     li   a7, 3
-#     ecall
-#     j    loop
-
     .align 4
 user_prog_end:

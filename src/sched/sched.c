@@ -15,8 +15,6 @@
 // Состояния потока и дескриптор задачи (Task Control Block)
 #define MAX_TASKS 4
 
-// #define SYS_PRINT_NUM 3ULL
-
 /* Образ U-программы: PA начала/конца секции .user_prog (identity-компиляция) */
 extern const uint8_t user_prog_start[];
 extern const uint8_t user_prog_end[];
@@ -424,9 +422,6 @@ bool task_create(int slot) {
 
     /* Начальный trap_frame_t на вершине kstack */
     trap_frame_t* frame = (trap_frame_t*)(kstack + STACK_SIZE - sizeof(trap_frame_t));
-    // kmemset(frame, 0, sizeof(trap_frame_t));
-    // frame->mepc = (uint64_t)user_prog_start;              /* VA == PA, identity-линковка */
-    // frame->sp   = (uint64_t)(USTACK_VA + STACK_SIZE - 8); /* VA, канонический регион */
     kmemset(frame, 0, sizeof(trap_frame_t));
     frame->mepc = 0x1000UL; /* VA точки входа в АДРЕСНОМ ПРОСТРАНСТВЕ процесса */
     frame->sp = (uint64_t)(USTACK_VA + STACK_SIZE - 8);
