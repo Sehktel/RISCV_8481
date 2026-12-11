@@ -2,7 +2,7 @@ name: RISC-V Microkernel CI (Stage 7)
 
 on:
   push:
-    branches: [ main, master, ci/*, reverse/* ]
+    branches: [ main, master, ci/*, reverse/*, 'issue/*']
   pull_request:
     branches: [ main, master ]
 

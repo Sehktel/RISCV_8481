@@ -181,17 +181,36 @@ verify-tamper:
 	fi; \
 	echo "[SIGN] Tamper test passed"
 
+# sast-report:
+# 	@ISSUE_ID=$$(echo "$${GITHUB_REF_NAME}" | sed -n 's|^issue/\([0-9][0-9]*\).*|\1|p'); \
+# 	if [ -z "$$ISSUE_ID" ]; then \
+# 		echo "Ветка без привязки к issue ($${GITHUB_REF_NAME}) — отчёт не отправляю."; \
+# 		exit 0; \
+# 	fi; \
+# 	mkdir -p build; \
+# 	{ \
+# 		echo "=== прогон $${GITHUB_RUN_NUMBER:-?}, commit $${GITHUB_SHA:-?} ==="; \
+# 		echo "=== cppcheck ==="; cat build/sast.txt 2>/dev/null || true; \
+# 		echo "=== clang-tidy ==="; cat build/tidy.txt 2>/dev/null || true; \
+# 	} > build/sast_report.txt; \
+# 	jq -n --rawfile body build/sast_report.txt '{body: $$body}' | \
+# 	curl -sS --fail -X POST \
+# 		-H "Authorization: $${MANTIS_TOKEN}" \
+# 		-H 'Content-Type: application/json' \
+# 		-d @- "$(MANTIS_URL)/api/rest/issues/$${ISSUE_ID}/notes"
+
 sast-report:
 	@ISSUE_ID=$$(echo "$${GITHUB_REF_NAME}" | sed -n 's|^issue/\([0-9][0-9]*\).*|\1|p'); \
 	if [ -z "$$ISSUE_ID" ]; then \
 		echo "Ветка без привязки к issue ($${GITHUB_REF_NAME}) — отчёт не отправляю."; \
 		exit 0; \
 	fi; \
+	ISSUE_ID=$$((10#$$ISSUE_ID)); \
 	mkdir -p build; \
 	{ \
 		echo "=== прогон $${GITHUB_RUN_NUMBER:-?}, commit $${GITHUB_SHA:-?} ==="; \
-		echo "=== cppcheck ==="; cat build/sast.txt 2>/dev/null || true; \
-		echo "=== clang-tidy ==="; cat build/tidy.txt 2>/dev/null || true; \
+		echo "=== cppcheck ==="; head -n 120 build/sast.txt 2>/dev/null || true; \
+		echo "=== clang-tidy ==="; head -n 120 build/tidy.txt 2>/dev/null || true; \
 	} > build/sast_report.txt; \
 	jq -n --rawfile body build/sast_report.txt '{body: $$body}' | \
 	curl -sS --fail -X POST \
