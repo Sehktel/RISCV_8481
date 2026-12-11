@@ -2,7 +2,11 @@ name: RISC-V Microkernel CI (Stage 7)
 
 on:
   push:
+<<<<<<< HEAD
     branches: [ main, master, ci/*, reverse/*, 'issue/*']
+=======
+    branches: [ main, master, ci/*, reverse/*, issue/* ]
+>>>>>>> issue/0000005
   pull_request:
     branches: [ main, master ]
 
@@ -53,7 +57,7 @@ jobs:
       - name: SAST -> Mantis (Публикация отчёта статического анализа в Mantis)
         if: always()
         env:
-          MANTIS_URL: http://mantis:8989
+          MANTIS_URL: http://devsecops_mantis
           MANTIS_TOKEN: ${{ secrets.MANTIS_TOKEN }}
         run: make sast-report
 
