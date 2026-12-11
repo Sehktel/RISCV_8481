@@ -202,10 +202,10 @@ sast-report:
 publish:
 	@OWNER="$${GITHUB_REPOSITORY_OWNER:-$${GITHUB_REPOSITORY%%/*}}"; \
 	PKG_API="$(FORGEJO_URL)/api/packages/$${OWNER}/generic/kernel"; \
-	curl -sS -o /dev/null -u "oauth2:$${PACKAGE_TOKEN}" \
+	curl -sS -o /dev/null -H "Authorization: token $${PACKAGE_TOKEN}" \
 		-X DELETE "$${PKG_API}/$${GITHUB_SHA}" || true; \
 	curl -sS --fail \
-		--user "oauth2:$${PACKAGE_TOKEN}" \
+		-H "Authorization: token $${PACKAGE_TOKEN}" \
 		--upload-file bin/kernel.bin \
 		"$${PKG_API}/$${GITHUB_SHA}/kernel.bin"; \
 	echo "Артефакт: Packages -> kernel -> version $${GITHUB_SHA}"
@@ -213,7 +213,7 @@ publish:
 pkg-cleanup:
 	@OWNER="$${GITHUB_REPOSITORY_OWNER:-$${GITHUB_REPOSITORY%%/*}}"; \
 	HTTP_CODE=$$(curl -sS -w "%{http_code}" -o /tmp/versions.json \
-		-u "oauth2:$${PACKAGE_TOKEN}" \
+		-H "Authorization: token $${PACKAGE_TOKEN}" \
 		"$(FORGEJO_URL)/api/v1/packages/$${OWNER}?type=generic&q=kernel&limit=50"); \
 	echo "HTTP status: $${HTTP_CODE}"; \
 	test "$${HTTP_CODE}" = "200" || { echo "API вернул не 200 — прерываем очистку"; exit 1; }; \
@@ -228,7 +228,7 @@ pkg-cleanup:
 		fi; \
 		echo "Удаляю старую версию ($${i}): $$v"; \
 		curl -sS -o /dev/null -w "  DELETE $${v}: %{http_code}\n" \
-			-u "oauth2:$${PACKAGE_TOKEN}" \
+			-H "Authorization: token $${PACKAGE_TOKEN}" \
 			-X DELETE \
 			"$(FORGEJO_URL)/api/packages/$${OWNER}/generic/kernel/$${v}"; \
 	done
