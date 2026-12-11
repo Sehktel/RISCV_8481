@@ -1,0 +1,40 @@
+services:
+  mantisbt:
+    image: xlrl/mantisbt:2.28.4
+    container_name: devsecops_mantis
+    restart: unless-stopped
+    environment:
+      # - MANTIS_ENABLE_ADMIN=1
+      - MANTIS_DB_HOST=mantis_db
+      - MANTIS_DB_HOST=mantis_db
+      - MANTIS_DB_NAME=bugtracker
+      - MANTIS_DB_USER=mantis
+      - MANTIS_DB_PASSWORD=${MANTIS_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:8989:80"
+    depends_on:
+      - mantis_db
+    networks:
+      - devsecops_net
+    volumes:
+      - ./mantis_config:/var/www/html/config
+
+  mantis_db:
+    image: postgres:17
+    container_name: devsecops_mantis_db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=bugtracker
+      - POSTGRES_USER=mantis
+      - POSTGRES_PASSWORD=${MANTIS_DB_PASSWORD}
+    volumes:
+      - mantis_db_data:/var/lib/postgresql/data
+    networks:
+      - devsecops_net
+
+volumes:
+  mantis_db_data:
+
+networks:
+  devsecops_net:
+    external: true
