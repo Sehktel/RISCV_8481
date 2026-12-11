@@ -249,18 +249,8 @@ chatops-ok:
 		echo "MATTERMOST_WEBHOOK_URL не задан, пропускаем уведомление."; \
 		exit 0; \
 	fi; \
-	TEXT=$$(printf '%s\n' \
-		"#### :white_check_mark: Сборка и все гейты безопасности пройдены!" \
-		"| Параметр | Значение |" \
-		"| :--- | :--- |" \
-		"| **Репозиторий** | \`$${GITHUB_REPOSITORY}\` |" \
-		"| **Ветка / Коммит** | \`$${GITHUB_REF_NAME}\` (\`$${GITHUB_SHA}\`) |" \
-		"| **Инициатор** | @$${GITHUB_ACTOR} |" \
-		"| **Пайплайн** | [Открыть в Forgejo]($(FORGEJO_PUBLIC)/$${GITHUB_REPOSITORY}/actions/runs/$${GITHUB_RUN_NUMBER}) |"); \
-	jq -n --arg username "RISC-V DevSecOps Bot" --arg text "$$TEXT" \
-		'{username: $$username, text: $$text}' | \
+	FORGEJO_PUBLIC="$(FORGEJO_PUBLIC)" python3 -c 'import json, os; repo = os.environ.get("GITHUB_REPOSITORY", ""); run = os.environ.get("GITHUB_RUN_NUMBER", ""); pub = os.environ["FORGEJO_PUBLIC"]; lines = ["#### :white_check_mark: Сборка и все гейты безопасности пройдены!", "| Параметр | Значение |", "| :--- | :--- |", f"| **Репозиторий** | `{repo}` |", f"| **Ветка / Коммит** | `{os.environ.get(\"GITHUB_REF_NAME\", \"\")}` (`{os.environ.get(\"GITHUB_SHA\", \"\")}`) |", f"| **Инициатор** | @{os.environ.get(\"GITHUB_ACTOR\", \"\")} |", f"| **Пайплайн** | [Открыть в Forgejo]({pub}/{repo}/actions/runs/{run}) |"]; print(json.dumps({"username": "RISC-V DevSecOps Bot", "text": "\n".join(lines)}))' | \
 	curl -f -s -S -X POST -H 'Content-Type: application/json' -d @- "$${CLEAN_URL}"
-
 
 chatops-fail:
 	@CLEAN_URL=$$(printf '%s' "$${MATTERMOST_WEBHOOK_URL}" | tr -d '\r\n '); \
@@ -268,17 +258,45 @@ chatops-fail:
 		echo "MATTERMOST_WEBHOOK_URL не задан, пропускаем уведомление."; \
 		exit 0; \
 	fi; \
-	TEXT=$$(printf '%s\n' \
-		"#### :rotating_light: Провал CI/CD гейта безопасности!" \
-		"| Параметр | Значение |" \
-		"| :--- | :--- |" \
-		"| **Репозиторий** | \`$${GITHUB_REPOSITORY}\` |" \
-		"| **Ветка / Коммит** | \`$${GITHUB_REF_NAME}\` (\`$${GITHUB_SHA}\`) |" \
-		"| **Инициатор** | @$${GITHUB_ACTOR} |" \
-		"| **Лог ошибки** | [Открыть в Forgejo]($(FORGEJO_PUBLIC)/$${GITHUB_REPOSITORY}/actions/runs/$${GITHUB_RUN_NUMBER}) |"); \
-	jq -n --arg username "RISC-V DevSecOps Bot" --arg text "$$TEXT" \
-		'{username: $$username, text: $$text}' | \
+	FORGEJO_PUBLIC="$(FORGEJO_PUBLIC)" python3 -c 'import json, os; repo = os.environ.get("GITHUB_REPOSITORY", ""); run = os.environ.get("GITHUB_RUN_NUMBER", ""); pub = os.environ["FORGEJO_PUBLIC"]; lines = ["#### :rotating_light: Провал CI/CD гейта безопасности!", "| Параметр | Значение |", "| :--- | :--- |", f"| **Репозиторий** | `{repo}` |", f"| **Ветка / Коммит** | `{os.environ.get(\"GITHUB_REF_NAME\", \"\")}` (`{os.environ.get(\"GITHUB_SHA\", \"\")}`) |", f"| **Инициатор** | @{os.environ.get(\"GITHUB_ACTOR\", \"\")} |", f"| **Лог ошибки** | [Открыть в Forgejo]({pub}/{repo}/actions/runs/{run}) |"]; print(json.dumps({"username": "RISC-V DevSecOps Bot", "text": "\n".join(lines)}))' | \
 	curl -f -s -S -X POST -H 'Content-Type: application/json' -d @- "$${CLEAN_URL}"
+
+# chatops-ok:
+# 	@CLEAN_URL=$$(printf '%s' "$${MATTERMOST_WEBHOOK_URL}" | tr -d '\r\n '); \
+# 	if [ -z "$${CLEAN_URL}" ]; then \
+# 		echo "MATTERMOST_WEBHOOK_URL не задан, пропускаем уведомление."; \
+# 		exit 0; \
+# 	fi; \
+# 	TEXT=$$(printf '%s\n' \
+# 		"#### :white_check_mark: Сборка и все гейты безопасности пройдены!" \
+# 		"| Параметр | Значение |" \
+# 		"| :--- | :--- |" \
+# 		"| **Репозиторий** | \`$${GITHUB_REPOSITORY}\` |" \
+# 		"| **Ветка / Коммит** | \`$${GITHUB_REF_NAME}\` (\`$${GITHUB_SHA}\`) |" \
+# 		"| **Инициатор** | @$${GITHUB_ACTOR} |" \
+# 		"| **Пайплайн** | [Открыть в Forgejo]($(FORGEJO_PUBLIC)/$${GITHUB_REPOSITORY}/actions/runs/$${GITHUB_RUN_NUMBER}) |"); \
+# 	jq -n --arg username "RISC-V DevSecOps Bot" --arg text "$$TEXT" \
+# 		'{username: $$username, text: $$text}' | \
+# 	curl -f -s -S -X POST -H 'Content-Type: application/json' -d @- "$${CLEAN_URL}"
+
+
+# chatops-fail:
+# 	@CLEAN_URL=$$(printf '%s' "$${MATTERMOST_WEBHOOK_URL}" | tr -d '\r\n '); \
+# 	if [ -z "$${CLEAN_URL}" ]; then \
+# 		echo "MATTERMOST_WEBHOOK_URL не задан, пропускаем уведомление."; \
+# 		exit 0; \
+# 	fi; \
+# 	TEXT=$$(printf '%s\n' \
+# 		"#### :rotating_light: Провал CI/CD гейта безопасности!" \
+# 		"| Параметр | Значение |" \
+# 		"| :--- | :--- |" \
+# 		"| **Репозиторий** | \`$${GITHUB_REPOSITORY}\` |" \
+# 		"| **Ветка / Коммит** | \`$${GITHUB_REF_NAME}\` (\`$${GITHUB_SHA}\`) |" \
+# 		"| **Инициатор** | @$${GITHUB_ACTOR} |" \
+# 		"| **Лог ошибки** | [Открыть в Forgejo]($(FORGEJO_PUBLIC)/$${GITHUB_REPOSITORY}/actions/runs/$${GITHUB_RUN_NUMBER}) |"); \
+# 	jq -n --arg username "RISC-V DevSecOps Bot" --arg text "$$TEXT" \
+# 		'{username: $$username, text: $$text}' | \
+# 	curl -f -s -S -X POST -H 'Content-Type: application/json' -d @- "$${CLEAN_URL}"
 
 # ==============================================================================
 # 5. ДОКУМЕНТАЦИЯ, ЛОКАЛЬНЫЙ ЗАПУСК И ОТЛАДКА
