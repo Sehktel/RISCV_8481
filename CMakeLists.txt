@@ -13,14 +13,6 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)  # gnu17: нужны GNU statement expressions в csr.h
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-
-set(ARCH_FLAGS
-    -march=rv64gc
-    -mabi=lp64d
-    -mcmodel=medany
-    -ffreestanding
-    -nostdlib)
-
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -28,9 +20,10 @@ endif()
 set(CMAKE_C_FLAGS_DEBUG   "-Og -g")
 set(CMAKE_C_FLAGS_RELEASE "-O2 -g")
 
-add_compile_options(${ARCH_FLAGS} -Wall -Wextra -Werror)   # без -O здесь
+add_compile_options(-Wall -Wextra -Werror)
 
-add_link_options(${ARCH_FLAGS}
+add_link_options(
+    -nostdlib
     -T ${CMAKE_SOURCE_DIR}/src/linker.ld
     -Wl,-Map=${CMAKE_BINARY_DIR}/kernel.map)
 

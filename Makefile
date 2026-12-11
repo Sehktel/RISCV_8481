@@ -98,8 +98,8 @@ tidy:
 			-header-filter="^/workspace/src/" \
 			-- \
 			--target=riscv64-unknown-elf \
-			-march=rv64gc \
-			-mabi=lp64d \
+			-march=rv64imac_zicsr_zifencei \
+			-mabi=lp64 \
 			-ffreestanding \
 			-nostdlib \
 			-Isrc \
