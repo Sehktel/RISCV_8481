@@ -44,6 +44,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # Инструменты автогенерации документации и графов вызовов
     doxygen \
     graphviz \
+    # Утилиты для работы с JSON
+    jq \
     # Очистка кэша apt для уменьшения размера Docker-образа
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
@@ -53,6 +55,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
        | tar -xz -C /usr/local/bin gitleaks \
     && chmod +x /usr/local/bin/gitleaks \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
+
 # Создаем рабочую директорию внутри контейнера
 WORKDIR /workspace
 
