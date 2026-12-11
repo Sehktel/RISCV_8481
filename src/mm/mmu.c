@@ -156,6 +156,18 @@ uint64_t* mmu_create_aspace(void) {
  *              @c PTE_V и @c PTE_A добавляются автоматически.
  * @return true при успехе; false при конфликтующем листе или нехватке таблиц.
  */
+uint64_t* mmu_create_pmp_demo_aspace(void) {
+    uint64_t* root = mmu_create_aspace();
+    if (root == NULL) return NULL;
+
+    root[2] = pte_megapage(0x80000000UL, PTE_V | PTE_R | PTE_W | PTE_X | PTE_U | PTE_A | PTE_D);
+    if (!mmu_map_page(root, 0x10000000UL, 0x10000000UL, PTE_R | PTE_W | PTE_U | PTE_D)) {
+        mmu_destroy_aspace(root);
+        return NULL;
+    }
+    return root;
+}
+
 bool mmu_map_page(uint64_t* root, uintptr_t va, uintptr_t pa, uint64_t flags) {
     /* Уровень 1: каталог L2. */
     uint64_t e = root[(va >> 30) & 0x1FF];

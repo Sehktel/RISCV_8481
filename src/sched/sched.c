@@ -626,11 +626,18 @@ void run_pmp_violation_demo(void) {
      * контекст "текущей задачи", чтобы kill_current_task ничего не убил. */
     sched_clear_current_task(); // current_task_idx = -1;
 
+    // uintptr_t user_sp = (uintptr_t)(user_stack + user_stack_size);
+    uint64_t* pmp_root = mmu_create_pmp_demo_aspace();
+    if (pmp_root == NULL) {
+        kfree(user_stack);
+        return;
+    }
+
     uintptr_t user_sp = (uintptr_t)(user_stack + user_stack_size);
     pmp_configure_user((uintptr_t)user_stack, user_sp); /* строгий профиль */
 
     kprintf("[KERNEL] Запускаем задачу-нарушитель U-mode со строгим PMP...\n");
-    enter_user_mode((uintptr_t)rogue_uart_task, user_sp, mmu_kernel_satp());
+    enter_user_mode((uintptr_t)rogue_uart_task, user_sp, mmu_satp_of(pmp_root));
 
     /* Сюда попадаем двумя путями: rogue штатно вернулся через SYS_EXIT
      * либо был убит по PMP-фолту — оба идут через shell_return_sp. */
@@ -639,7 +646,7 @@ void run_pmp_violation_demo(void) {
     /* Восстанавливаем дефолтный профиль защиты: строгий PMP этого демо
      * не должен влиять на последующие запуски (например, sched). */
     pmp_set_default_user_profile();
-
+    mmu_destroy_aspace(pmp_root);
     kfree(user_stack);
 }
 
