@@ -24,7 +24,8 @@ void timer_enable(bool enable) {
         /* Вооружаем ПЕРВЫЙ тик: после сброса mtimecmp = 0, и MTIP
          * уже pending — без этого прерывание сработает мгновенно,
          * не дав enter_user_mode дойти до mret (и CPU окажется
-         * в U-mode на M-mode инструкции enter_user_mode). */        timer_set_next(SCHED_QUANTUM_TICKS);
+         * в U-mode на M-mode инструкции enter_user_mode). */
+        timer_set_next(SCHED_QUANTUM_TICKS);
         __asm__ volatile("fence iorw, iorw" ::: "memory");
         set_csr(mie, (1ULL << 7)); /* MTIE — machine timer interrupt enable */
     } else {
